@@ -79,17 +79,17 @@ const AD_CAPTIONS = [
   {
     id: 'reels',
     title: 'Instagram Reels / TikTok / Shorts',
-    body: `Chega de entregar até 27% do seu faturamento em comissão de aplicativo. 🍔🔥\n\nCom o MaisQueCardapio você coloca seu próprio cardápio digital no ar em menos de 1 minuto:\n✅ 0% de comissão por pedido\n✅ Taxa de entrega automática por bairro e retirada no balcão\n✅ WhatsApp automático via QR Code avisando cada status do pedido\n✅ PIX e InfinitePay direto na sua conta\n✅ Mesas QR Code, comandas abertas e cupom térmico 80mm\n\nComece grátis hoje (R$ 0/mês) ou ative o Premium por R$ 49,90/mês sem fidelidade.\n\n👇 Crie sua loja agora:\nhttps://maisquecardapio.to-ligado.com`
+    body: `Chega de entregar até 27% do seu faturamento em comissão de aplicativo. 🍔🔥\n\nCom o MaisQueCardapio você coloca seu próprio cardápio digital no ar em menos de 1 minuto:\n✅ 0% de comissão por pedido\n✅ Taxa de entrega automática por bairro e retirada no balcão\n✅ WhatsApp automático via QR Code avisando cada status do pedido\n✅ PIX e InfinitePay direto na sua conta\n✅ Mesas QR Code, comandas abertas e cupom térmico 80mm\n\nTeste grátis por 7 dias sem cartão (Essencial R$ 19,90/mês ou Premium R$ 49,90/mês, sem fidelidade).\n\n👇 Crie sua loja agora:\nhttps://maisquecardapio.to-ligado.com`
   },
   {
     id: 'whatsapp',
     title: 'WhatsApp Status / Lista de Transmissão',
-    body: `Você tem hamburgueria, pizzaria, restaurante ou delivery? 🍕\n\nPare de perder dinheiro com comissão por pedido. Crie seu próprio link de pedidos com taxa por bairro, PIX direto na conta e avisos automáticos no WhatsApp.\n\nPlano Gratuito disponível para começar hoje mesmo!\nAcesse: https://maisquecardapio.to-ligado.com`
+    body: `Você tem hamburgueria, pizzaria, restaurante ou delivery? 🍕\n\nPare de perder dinheiro com comissão por pedido. Crie seu próprio link de pedidos com taxa por bairro, PIX direto na conta e avisos automáticos no WhatsApp.\n\nTeste grátis por 7 dias sem cartão! Planos a partir de R$ 19,90/mês.\nAcesse: https://maisquecardapio.to-ligado.com`
   },
   {
     id: 'ads',
     title: 'Tráfego Pago (Meta / Google Ads)',
-    body: `Venda no delivery e no salão sem pagar comissão por pedido.\n\nMaisQueCardapio reúne cardápio próprio, entrega por bairro, PIX/InfinitePay, WhatsApp automático e mesas QR Code em um único painel leve e rápido.\n\nTeste a loja demo ao vivo e crie sua conta grátis em menos de 1 minuto:\nhttps://maisquecardapio.to-ligado.com`
+    body: `Venda no delivery e no salão sem pagar comissão por pedido.\n\nMaisQueCardapio reúne cardápio próprio, entrega por bairro, PIX/InfinitePay, WhatsApp automático e mesas QR Code em um único painel leve e rápido.\n\nTeste grátis por 7 dias sem cartão de crédito e coloque sua loja no ar em 1 minuto:\nhttps://maisquecardapio.to-ligado.com`
   }
 ];
 

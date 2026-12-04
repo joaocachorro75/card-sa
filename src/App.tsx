@@ -2009,6 +2009,7 @@ const AdminLogin = ({ onLogin, slug }: { onLogin: () => void, slug: string }) =>
 const SubscriptionTab = ({ apiFetch }: { apiFetch: any, settings?: any }) => {
   const [subscription, setSubscription] = useState<any>(null);
   const [loading, setLoading] = useState(true);
+  const [selectedPlanId, setSelectedPlanId] = useState<number>(2);
   const [selectedMonths, setSelectedMonths] = useState<number>(1);
   const [generatingPix, setGeneratingPix] = useState(false);
   const [generatingIp, setGeneratingIp] = useState(false);
@@ -2026,6 +2027,9 @@ const SubscriptionTab = ({ apiFetch }: { apiFetch: any, settings?: any }) => {
       const res = await apiFetch('/subscription/status');
       const data = await res.json();
       setSubscription(data);
+      if (data?.plan?.id) {
+        setSelectedPlanId(Number(data.plan.id));
+      }
     } catch (error) {
       console.error('Erro ao buscar assinatura:', error);
     } finally {
@@ -2033,14 +2037,14 @@ const SubscriptionTab = ({ apiFetch }: { apiFetch: any, settings?: any }) => {
     }
   };
 
-  const handleGeneratePix = async (months = selectedMonths) => {
+  const handleGeneratePix = async (planId = selectedPlanId, months = selectedMonths) => {
     setGeneratingPix(true);
     setErrorMsg('');
     setIpData(null);
     try {
       const res = await apiFetch('/subscription/generate-pix', {
         method: 'POST',
-        body: JSON.stringify({ plan_id: 2, months })
+        body: JSON.stringify({ plan_id: planId, months })
       });
       const data = await res.json();
       if (!res.ok || !data.success) {
@@ -2056,14 +2060,14 @@ const SubscriptionTab = ({ apiFetch }: { apiFetch: any, settings?: any }) => {
     }
   };
 
-  const handleGenerateInfinitePay = async (months = selectedMonths) => {
+  const handleGenerateInfinitePay = async (planId = selectedPlanId, months = selectedMonths) => {
     setGeneratingIp(true);
     setErrorMsg('');
     setPixData(null);
     try {
       const res = await apiFetch('/subscription/infinitepay-checkout', {
         method: 'POST',
-        body: JSON.stringify({ plan_id: 2, months })
+        body: JSON.stringify({ plan_id: planId, months })
       });
       const data = await res.json();
       if (!res.ok || !data.success) {
@@ -2095,18 +2099,41 @@ const SubscriptionTab = ({ apiFetch }: { apiFetch: any, settings?: any }) => {
     );
   }
 
-  const isPremium = subscription?.plan?.id === 2;
+  const availablePlans: any[] =
+    Array.isArray(subscription?.available_plans) && subscription.available_plans.length > 0
+      ? subscription.available_plans
+      : [
+          { id: 1, name: 'Essencial', price: 19.9, max_products: 10, enable_tables: false, enable_reservations: false },
+          { id: 2, name: 'Premium', price: 49.9, max_products: 100, enable_tables: true, enable_reservations: true }
+        ];
+
+  const chosenPlan = availablePlans.find((p) => Number(p.id) === Number(selectedPlanId)) || availablePlans[availablePlans.length - 1];
+  const baseMonthlyPrice = Number(chosenPlan?.price) || 19.9;
+  const isPremium = Number(subscription?.plan?.id) !== 1 && Boolean(subscription?.plan?.features?.tables);
   const paidUntil = subscription?.paid_until ? new Date(subscription.paid_until) : null;
-  const isExpired = paidUntil && paidUntil < new Date();
+  const trialEndsAt = subscription?.trial_ends_at ? new Date(subscription.trial_ends_at) : null;
+  const isTrial = Boolean(subscription?.is_trial);
+  const trialDaysLeft = Number(subscription?.trial_days_left ?? 0);
+  const isExpired = Boolean(subscription?.is_access_expired || (paidUntil && paidUntil < new Date()));
   const paymentOptions = subscription?.payment_options || { pix_enabled: true, infinitepay_enabled: false, support_whatsapp: '' };
   const supportPhone = (pixData?.support_whatsapp || paymentOptions.support_whatsapp || '').replace(/\D/g, '');
   const waReceiptUrl = supportPhone
     ? `https://wa.me/${supportPhone}?text=${encodeURIComponent(
-        `💰 *Comprovante de Pagamento - Mensalidade*\n\n📋 Plano: ${pixData?.plan_name || 'Premium'}\n💵 Valor: R$ ${pixData?.amount?.toFixed(2) || '49.90'}\n📅 Referente a: ${pixData?.months || selectedMonths} mês(es)\n\nSegue o comprovante de pagamento.`
+        `💰 *Comprovante de Pagamento - Mensalidade*\n\n📋 Plano: ${pixData?.plan_name || chosenPlan?.name || 'Essencial'}\n💵 Valor: R$ ${pixData?.amount?.toFixed(2) || baseMonthlyPrice.toFixed(2)}\n📅 Referente a: ${pixData?.months || selectedMonths} mês(es)\n\nSegue o comprovante de pagamento.`
       )}`
     : '';
 
-  const baseMonthlyPrice = subscription?.plan?.id === 2 && subscription?.plan?.price > 0 ? subscription.plan.price : 49.90;
+  const statusLabel = isExpired
+    ? 'Expirado'
+    : isTrial
+      ? `Teste grátis (${trialDaysLeft}d restante${trialDaysLeft === 1 ? '' : 's'})`
+      : 'Ativo';
+
+  const validUntilLabel = paidUntil
+    ? paidUntil.toLocaleDateString('pt-BR')
+    : trialEndsAt
+      ? `${trialEndsAt.toLocaleDateString('pt-BR')} (Teste)`
+      : 'Ativo';
 
   return (
     <div className="space-y-6 text-zinc-900">
@@ -2115,34 +2142,32 @@ const SubscriptionTab = ({ apiFetch }: { apiFetch: any, settings?: any }) => {
         <div className="flex flex-wrap items-center justify-between gap-3 mb-6">
           <div>
             <h2 className="text-xl sm:text-2xl font-bold text-zinc-900">Sua Assinatura</h2>
-            <p className="text-zinc-500 text-sm">Gerencie seu plano e pagamentos</p>
+            <p className="text-zinc-500 text-sm">Gerencie seu período de teste, plano e pagamentos</p>
           </div>
-          <div className={`px-4 py-2 rounded-full font-bold text-sm ${isPremium ? 'bg-purple-100 text-purple-700' : 'bg-zinc-100 text-zinc-600'}`}>
-            {subscription?.plan?.name || 'Gratuito'}
+          <div className={`px-4 py-2 rounded-full font-bold text-sm ${isPremium ? 'bg-orange-100 text-orange-700' : 'bg-zinc-100 text-zinc-700'}`}>
+            {subscription?.plan?.name || 'Essencial'}
           </div>
         </div>
 
         <div className="grid grid-cols-1 md:grid-cols-3 gap-4 sm:gap-6">
           <div className="bg-zinc-50 rounded-xl p-4">
             <p className="text-xs text-zinc-500 uppercase font-bold mb-1">Plano Atual</p>
-            <p className="text-xl font-bold text-zinc-900">{subscription?.plan?.name || 'Gratuito'}</p>
+            <p className="text-xl font-bold text-zinc-900">{subscription?.plan?.name || 'Essencial'}</p>
           </div>
           <div className="bg-zinc-50 rounded-xl p-4">
             <p className="text-xs text-zinc-500 uppercase font-bold mb-1">Status</p>
-            <p className={`text-xl font-bold ${isExpired ? 'text-red-500' : 'text-green-500'}`}>
-              {isExpired ? 'Expirado' : subscription?.status || 'Ativo'}
+            <p className={`text-xl font-bold ${isExpired ? 'text-red-500' : isTrial ? 'text-orange-600' : 'text-green-600'}`}>
+              {statusLabel}
             </p>
           </div>
           <div className="bg-zinc-50 rounded-xl p-4">
             <p className="text-xs text-zinc-500 uppercase font-bold mb-1">Válido Até</p>
-            <p className="text-xl font-bold text-zinc-900">
-              {paidUntil ? paidUntil.toLocaleDateString('pt-BR') : 'N/A'}
-            </p>
+            <p className="text-xl font-bold text-zinc-900">{validUntilLabel}</p>
           </div>
         </div>
 
         <div className="mt-6 p-4 bg-zinc-50 rounded-xl">
-          <p className="text-xs text-zinc-500 uppercase font-bold mb-3">Recursos do Plano</p>
+          <p className="text-xs text-zinc-500 uppercase font-bold mb-3">Recursos do Plano Atual</p>
           <div className="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-4 gap-3">
             <div className="flex items-center gap-2">
               <span className="text-green-500 font-bold">✓</span>
@@ -2174,34 +2199,78 @@ const SubscriptionTab = ({ apiFetch }: { apiFetch: any, settings?: any }) => {
         </div>
       </div>
 
-      {/* Pagamento da Mensalidade */}
-      {!isPremium || isExpired ? (
-        <div className="bg-white text-zinc-900 rounded-2xl border border-zinc-100 shadow-sm p-5 sm:p-8">
-          <div className="flex items-center justify-between mb-6 flex-wrap gap-3">
-            <div className="flex items-center gap-3">
-              <CreditCard className="w-6 h-6 text-orange-500" />
-              <h3 className="text-lg sm:text-xl font-bold text-zinc-900">Pagar / Renovar Mensalidade</h3>
+      {/* Assinar / Trocar de Plano / Renovar Mensalidade */}
+      <div className="bg-white text-zinc-900 rounded-2xl border border-zinc-100 shadow-sm p-5 sm:p-8">
+        <div className="flex items-center justify-between mb-6 flex-wrap gap-3">
+          <div className="flex items-center gap-3">
+            <CreditCard className="w-6 h-6 text-orange-500" />
+            <div>
+              <h3 className="text-lg sm:text-xl font-bold text-zinc-900">
+                {isTrial ? 'Ativar Assinatura após o Teste' : isExpired ? 'Reativar Assinatura' : 'Renovar ou Trocar de Plano'}
+              </h3>
+              <p className="text-xs text-zinc-500">
+                Escolha entre Essencial ou Premium e pague via PIX ou InfinitePay (0% de comissão).
+              </p>
             </div>
-            {(pixData || ipData) && (
-              <button
-                type="button"
-                onClick={() => { setPixData(null); setIpData(null); setErrorMsg(''); }}
-                className="text-xs font-bold text-zinc-500 hover:text-zinc-900 underline"
-              >
-                Escolher outro período / forma
-              </button>
-            )}
           </div>
-
-          {errorMsg && (
-            <div className="mb-6 bg-red-50 border border-red-200 text-red-700 px-4 py-3 rounded-xl text-sm font-medium flex items-center gap-2">
-              <AlertCircle className="w-4 h-4 shrink-0" />
-              <span>{errorMsg}</span>
-            </div>
+          {(pixData || ipData) && (
+            <button
+              type="button"
+              onClick={() => { setPixData(null); setIpData(null); setErrorMsg(''); }}
+              className="text-xs font-bold text-zinc-500 hover:text-zinc-900 underline cursor-pointer"
+            >
+              Escolher outro plano / período
+            </button>
           )}
+        </div>
 
-          {!pixData && !ipData ? (
-            <div className="space-y-6">
+        {errorMsg && (
+          <div className="mb-6 bg-red-50 border border-red-200 text-red-700 px-4 py-3 rounded-xl text-sm font-medium flex items-center gap-2">
+            <AlertCircle className="w-4 h-4 shrink-0" />
+            <span>{errorMsg}</span>
+          </div>
+        )}
+
+        {!pixData && !ipData ? (
+          <div className="space-y-6">
+            {/* Seletor de Plano */}
+            <div>
+              <p className="text-xs font-bold uppercase text-zinc-500 mb-2.5">1. Escolha o plano</p>
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                {availablePlans.map((p: any) => {
+                  const isSelected = Number(selectedPlanId) === Number(p.id);
+                  return (
+                    <button
+                      key={p.id}
+                      type="button"
+                      onClick={() => setSelectedPlanId(Number(p.id))}
+                      className={cn(
+                        "p-4 rounded-xl border text-left transition-all cursor-pointer",
+                        isSelected
+                          ? "border-orange-500 bg-orange-50 ring-2 ring-orange-200"
+                          : "border-zinc-200 hover:border-zinc-300 bg-zinc-50"
+                      )}
+                    >
+                      <div className="flex items-center justify-between gap-2">
+                        <p className="font-bold text-zinc-900">{p.name}</p>
+                        <span className="text-sm font-extrabold text-orange-600 tabular-nums">
+                          R$ {Number(p.price || 0).toFixed(2).replace('.', ',')}/mês
+                        </span>
+                      </div>
+                      <p className="text-xs text-zinc-500 mt-1">
+                        {p.enable_tables
+                          ? `Até ${p.max_products} produtos · Mesas QR, Comandas, Cupom 80mm e Reservas`
+                          : `Até ${p.max_products} produtos · Delivery por bairro, Balcão, PIX e WhatsApp`}
+                      </p>
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+
+            {/* Seletor de Período */}
+            <div>
+              <p className="text-xs font-bold uppercase text-zinc-500 mb-2.5">2. Escolha o período</p>
               <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
                 {[1, 3, 12].map((m) => (
                   <button
@@ -2209,132 +2278,137 @@ const SubscriptionTab = ({ apiFetch }: { apiFetch: any, settings?: any }) => {
                     type="button"
                     onClick={() => setSelectedMonths(m)}
                     className={cn(
-                      "p-4 rounded-xl border text-left transition-all",
+                      "p-4 rounded-xl border text-left transition-all cursor-pointer",
                       selectedMonths === m
                         ? "border-orange-500 bg-orange-50 ring-2 ring-orange-200"
                         : "border-zinc-200 hover:border-zinc-300 bg-zinc-50"
                     )}
                   >
                     <p className="font-bold text-zinc-900">{m === 1 ? '1 Mês' : `${m} Meses`}</p>
-                    <p className="text-sm font-bold text-orange-600">R$ {(baseMonthlyPrice * m).toFixed(2)}</p>
+                    <p className="text-sm font-bold text-orange-600 tabular-nums">
+                      R$ {(baseMonthlyPrice * m).toFixed(2).replace('.', ',')}
+                    </p>
                   </button>
                 ))}
               </div>
-
-              {!paymentOptions.pix_enabled && !paymentOptions.infinitepay_enabled ? (
-                <div className="bg-amber-50 border border-amber-200 text-amber-800 p-4 rounded-xl text-sm">
-                  Nenhuma forma de pagamento está configurada no momento pelo SuperAdmin.
-                </div>
-              ) : (
-                <div className="flex flex-col sm:flex-row gap-3">
-                  {paymentOptions.pix_enabled && (
-                    <button
-                      type="button"
-                      onClick={() => handleGeneratePix(selectedMonths)}
-                      disabled={generatingPix || generatingIp}
-                      className="flex-1 bg-orange-500 hover:bg-orange-600 text-white px-4 sm:px-6 py-4 rounded-xl font-bold text-xs sm:text-sm uppercase tracking-wider disabled:opacity-50 transition-colors flex items-center justify-center gap-2 text-center"
-                    >
-                      <QrCode className="w-5 h-5 shrink-0" />
-                      <span>{generatingPix ? 'Gerando PIX...' : `Pagar com PIX - R$ ${(baseMonthlyPrice * selectedMonths).toFixed(2)}`}</span>
-                    </button>
-                  )}
-                  {paymentOptions.infinitepay_enabled && (
-                    <button
-                      type="button"
-                      onClick={() => handleGenerateInfinitePay(selectedMonths)}
-                      disabled={generatingIp || generatingPix}
-                      className="flex-1 bg-emerald-600 hover:bg-emerald-700 text-white px-4 sm:px-6 py-4 rounded-xl font-bold text-xs sm:text-sm uppercase tracking-wider disabled:opacity-50 transition-colors flex items-center justify-center gap-2 text-center"
-                    >
-                      <CreditCard className="w-5 h-5 shrink-0" />
-                      <span>{generatingIp ? 'Gerando Checkout...' : 'Pagar com InfinitePay (Cartão/PIX)'}</span>
-                    </button>
-                  )}
-                </div>
-              )}
             </div>
-          ) : ipData ? (
-            <div className="space-y-4 bg-emerald-50 border border-emerald-200 rounded-2xl p-4 sm:p-6 text-center">
-              <CheckCircle className="w-10 h-10 text-emerald-600 mx-auto" />
-              <h4 className="text-lg font-bold text-zinc-900">Link de Checkout InfinitePay Gerado!</h4>
-              <p className="text-sm text-zinc-600 break-words">
-                NSU: <span className="font-mono font-bold">{ipData.order_nsu}</span> • Valor: <strong>R$ {Number(ipData.amount || 0).toFixed(2)}</strong>
+
+            {!paymentOptions.pix_enabled && !paymentOptions.infinitepay_enabled ? (
+              <div className="bg-amber-50 border border-amber-200 text-amber-800 p-4 rounded-xl text-sm">
+                Nenhuma forma de pagamento está configurada no momento pelo SuperAdmin.
+              </div>
+            ) : (
+              <div className="flex flex-col sm:flex-row gap-3">
+                {paymentOptions.pix_enabled && (
+                  <button
+                    type="button"
+                    onClick={() => handleGeneratePix(selectedPlanId, selectedMonths)}
+                    disabled={generatingPix || generatingIp}
+                    className="flex-1 bg-orange-500 hover:bg-orange-600 text-white px-4 sm:px-6 py-4 rounded-xl font-bold text-xs sm:text-sm uppercase tracking-wider disabled:opacity-50 transition-colors flex items-center justify-center gap-2 text-center cursor-pointer"
+                  >
+                    <QrCode className="w-5 h-5 shrink-0" />
+                    <span>
+                      {generatingPix
+                        ? 'Gerando PIX...'
+                        : `Pagar ${chosenPlan?.name} via PIX - R$ ${(baseMonthlyPrice * selectedMonths).toFixed(2).replace('.', ',')}`}
+                    </span>
+                  </button>
+                )}
+                {paymentOptions.infinitepay_enabled && (
+                  <button
+                    type="button"
+                    onClick={() => handleGenerateInfinitePay(selectedPlanId, selectedMonths)}
+                    disabled={generatingIp || generatingPix}
+                    className="flex-1 bg-emerald-600 hover:bg-emerald-700 text-white px-4 sm:px-6 py-4 rounded-xl font-bold text-xs sm:text-sm uppercase tracking-wider disabled:opacity-50 transition-colors flex items-center justify-center gap-2 text-center cursor-pointer"
+                  >
+                    <CreditCard className="w-5 h-5 shrink-0" />
+                    <span>{generatingIp ? 'Gerando Checkout...' : 'Pagar com InfinitePay (Cartão/PIX)'}</span>
+                  </button>
+                )}
+              </div>
+            )}
+          </div>
+        ) : ipData ? (
+          <div className="space-y-4 bg-emerald-50 border border-emerald-200 rounded-2xl p-4 sm:p-6 text-center">
+            <CheckCircle className="w-10 h-10 text-emerald-600 mx-auto" />
+            <h4 className="text-lg font-bold text-zinc-900">Link de Checkout InfinitePay Gerado!</h4>
+            <p className="text-sm text-zinc-600 break-words">
+              Plano: <strong>{ipData.plan_name}</strong> ({ipData.months} mês/meses) • NSU: <span className="font-mono font-bold">{ipData.order_nsu}</span> • Valor: <strong>R$ {Number(ipData.amount || 0).toFixed(2)}</strong>
+            </p>
+            <div className="flex flex-col sm:flex-row gap-3 pt-2">
+              <a
+                href={ipData.checkout_url}
+                target="_blank"
+                rel="noopener noreferrer"
+                className="flex-1 bg-emerald-600 hover:bg-emerald-700 text-white py-3.5 sm:py-4 px-5 sm:px-6 rounded-xl font-bold text-sm flex items-center justify-center gap-2 transition-colors"
+              >
+                <ExternalLink className="w-5 h-5 shrink-0" />
+                Abrir Checkout InfinitePay
+              </a>
+              <button
+                type="button"
+                onClick={() => handleCopy(ipData.checkout_url)}
+                className="bg-white border border-emerald-300 text-emerald-800 py-3.5 sm:py-4 px-5 rounded-xl font-bold text-sm flex items-center justify-center gap-2 hover:bg-emerald-100 transition-colors cursor-pointer"
+              >
+                {copied ? <Check className="w-5 h-5" /> : <Copy className="w-5 h-5" />}
+                {copied ? 'Link Copiado!' : 'Copiar Link'}
+              </button>
+            </div>
+            <p className="text-xs text-zinc-500">Assim que o pagamento for aprovado na InfinitePay, sua assinatura será ativada automaticamente.</p>
+          </div>
+        ) : (
+          <div className="space-y-6">
+            <div className="text-center">
+              <p className="text-sm font-bold text-zinc-800">
+                {pixData.plan_name} ({pixData.months} mês/meses) — R$ {Number(pixData.amount || 0).toFixed(2).replace('.', ',')}
               </p>
-              <div className="flex flex-col sm:flex-row gap-3 pt-2">
+            </div>
+            <div className="flex justify-center">
+              <div className="bg-white p-4 rounded-xl border border-zinc-200">
+                <QRCodeSVG value={pixData.pix_code} size={200} />
+              </div>
+            </div>
+
+            <div className="space-y-2">
+              <p className="text-xs text-zinc-500 text-center">Ou copie o código PIX:</p>
+              <div className="bg-zinc-100 p-3 rounded-xl">
+                <p className="text-xs text-zinc-600 break-all font-mono text-center">{pixData.pix_code.substring(0, 60)}...</p>
+              </div>
+              <button
+                type="button"
+                onClick={() => handleCopy(pixData.pix_code)}
+                className="w-full bg-zinc-100 hover:bg-zinc-200 text-zinc-700 py-3 rounded-xl font-bold flex items-center justify-center gap-2 transition-colors cursor-pointer"
+              >
+                {copied ? <Check className="w-5 h-5" /> : <Copy className="w-5 h-5" />}
+                {copied ? 'Copiado!' : 'Copiar Código PIX'}
+              </button>
+            </div>
+
+            {waReceiptUrl && (
+              <>
+                <div className="flex items-center gap-3">
+                  <div className="flex-1 h-px bg-zinc-200" />
+                  <span className="text-xs text-zinc-500">após pagar</span>
+                  <div className="flex-1 h-px bg-zinc-200" />
+                </div>
                 <a
-                  href={ipData.checkout_url}
+                  href={waReceiptUrl}
                   target="_blank"
                   rel="noopener noreferrer"
-                  className="flex-1 bg-emerald-600 hover:bg-emerald-700 text-white py-3.5 sm:py-4 px-5 sm:px-6 rounded-xl font-bold text-sm flex items-center justify-center gap-2 transition-colors"
+                  className="w-full bg-green-500 hover:bg-green-600 text-white py-4 rounded-xl font-bold uppercase tracking-wider flex items-center justify-center gap-2 transition-colors"
                 >
-                  <ExternalLink className="w-5 h-5 shrink-0" />
-                  Abrir Checkout InfinitePay
+                  <MessageCircle className="w-5 h-5" />
+                  Enviar Comprovante pelo WhatsApp
                 </a>
-                <button
-                  type="button"
-                  onClick={() => handleCopy(ipData.checkout_url)}
-                  className="bg-white border border-emerald-300 text-emerald-800 py-3.5 sm:py-4 px-5 rounded-xl font-bold text-sm flex items-center justify-center gap-2 hover:bg-emerald-100 transition-colors"
-                >
-                  {copied ? <Check className="w-5 h-5" /> : <Copy className="w-5 h-5" />}
-                  {copied ? 'Link Copiado!' : 'Copiar Link'}
-                </button>
-              </div>
-              <p className="text-xs text-zinc-500">Assim que o pagamento for aprovado na InfinitePay, sua assinatura será ativada automaticamente.</p>
-            </div>
-          ) : (
-            <div className="space-y-6">
-              <div className="flex justify-center">
-                <div className="bg-white p-4 rounded-xl border border-zinc-200">
-                  <QRCodeSVG value={pixData.pix_code} size={200} />
-                </div>
-              </div>
+              </>
+            )}
 
-              <div className="space-y-2">
-                <p className="text-xs text-zinc-500 text-center">Ou copie o código PIX:</p>
-                <div className="bg-zinc-100 p-3 rounded-xl">
-                  <p className="text-xs text-zinc-600 break-all font-mono text-center">{pixData.pix_code.substring(0, 60)}...</p>
-                </div>
-                <button
-                  type="button"
-                  onClick={() => handleCopy(pixData.pix_code)}
-                  className="w-full bg-zinc-100 hover:bg-zinc-200 text-zinc-700 py-3 rounded-xl font-bold flex items-center justify-center gap-2 transition-colors"
-                >
-                  {copied ? <Check className="w-5 h-5" /> : <Copy className="w-5 h-5" />}
-                  {copied ? 'Copiado!' : 'Copiar Código PIX'}
-                </button>
-              </div>
-
-              {waReceiptUrl && (
-                <>
-                  <div className="flex items-center gap-3">
-                    <div className="flex-1 h-px bg-zinc-200" />
-                    <span className="text-xs text-zinc-500">após pagar</span>
-                    <div className="flex-1 h-px bg-zinc-200" />
-                  </div>
-                  <a
-                    href={waReceiptUrl}
-                    target="_blank"
-                    rel="noopener noreferrer"
-                    className="w-full bg-green-500 hover:bg-green-600 text-white py-4 rounded-xl font-bold uppercase tracking-wider flex items-center justify-center gap-2 transition-colors"
-                  >
-                    <MessageCircle className="w-5 h-5" />
-                    Enviar Comprovante pelo WhatsApp
-                  </a>
-                </>
-              )}
-
-              <p className="text-xs text-zinc-500 text-center">
-                Após o pagamento, aguarde a confirmação do administrador ou utilize a InfinitePay para liberação automática.
-              </p>
-            </div>
-          )}
-        </div>
-      ) : (
-        <div className="bg-green-50 border border-green-200 rounded-2xl p-8 text-center">
-          <CheckCircle className="w-12 h-12 text-green-500 mx-auto mb-4" />
-          <h3 className="text-xl font-bold text-green-800 mb-2">Assinatura Ativa!</h3>
-          <p className="text-green-600">Sua assinatura Premium está ativa até {paidUntil?.toLocaleDateString('pt-BR')}</p>
-        </div>
-      )}
+            <p className="text-xs text-zinc-500 text-center">
+              Após o pagamento, aguarde a confirmação do administrador ou utilize a InfinitePay para liberação automática.
+            </p>
+          </div>
+        )}
+      </div>
     </div>
   );
 };
@@ -3056,6 +3130,34 @@ const AdminDashboard = ({ slug }: { slug: string }) => {
           </div>
         </div>
 
+        {/* Alerta de Período de Teste (7 dias grátis) ou Assinatura Expirada */}
+        {planStatus && (planStatus.is_access_expired || planStatus.is_trial) && (
+          <div
+            className={cn(
+              "mb-6 rounded-2xl border px-4 py-3.5 flex flex-col sm:flex-row sm:items-center justify-between gap-3",
+              planStatus.is_access_expired
+                ? "border-red-500/40 bg-red-500/10"
+                : "border-orange-500/40 bg-orange-500/10"
+            )}
+          >
+            <div className={cn("flex items-center gap-2.5 text-sm font-semibold", planStatus.is_access_expired ? "text-red-300" : "text-orange-200")}>
+              <Clock className="w-4 h-4 shrink-0" />
+              <span>
+                {planStatus.is_access_expired
+                  ? `Seu período no plano ${planStatus.plan?.name || 'Essencial'} encerrou. Ative sua assinatura para continuar vendendo sem interrupções.`
+                  : `Teste grátis de 7 dias no plano ${planStatus.plan?.name || 'Essencial'}: resta${Number(planStatus.trial_days_left) === 1 ? '' : 'm'} ${planStatus.trial_days_left ?? 0} dia${Number(planStatus.trial_days_left) === 1 ? '' : 's'}.`}
+              </span>
+            </div>
+            <button
+              type="button"
+              onClick={() => setActiveTab('subscription')}
+              className="px-4 py-2 rounded-xl bg-orange-500 hover:bg-orange-400 text-zinc-950 text-xs font-bold transition-colors cursor-pointer self-start sm:self-auto shrink-0"
+            >
+              {planStatus.is_access_expired ? 'Ativar Assinatura Agora' : 'Ver Planos e Assinar'}
+            </button>
+          </div>
+        )}
+
         {/* Alerta imediato quando alguma mesa solicitou a conta */}
         {commands.some(c => c.bill_requested_at) && (
           <div className="mb-6 rounded-2xl border border-amber-500/40 bg-amber-500/10 px-4 py-3.5 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
@@ -3572,7 +3674,7 @@ const AdminDashboard = ({ slug }: { slug: string }) => {
               </div>
               <h2 className="text-2xl font-bold text-zinc-900">Pedidos na Mesa (QR Code) são exclusivos do Plano Premium</h2>
               <p className="text-sm text-zinc-500 max-w-lg mx-auto">
-                No Plano Gratuito você já conta com Delivery por bairro, Retirada no Balcão e WhatsApp Automático (QR Code). Faça o upgrade para o Plano Premium para liberar QR Codes de mesas, comandas abertas e impressão de cupom.
+                No Plano Essencial você já conta com Delivery por bairro, Retirada no Balcão e WhatsApp Automático (QR Code). Faça o upgrade para o Plano Premium para liberar QR Codes de mesas, comandas abertas e impressão de cupom.
               </p>
               <button
                 type="button"
@@ -4328,7 +4430,7 @@ const AdminDashboard = ({ slug }: { slug: string }) => {
               </div>
               <h2 className="text-2xl font-bold text-zinc-900">Comandas Abertas são exclusivas do Plano Premium</h2>
               <p className="text-sm text-zinc-500 max-w-lg mx-auto">
-                No Plano Gratuito você já gerencia pedidos online de Delivery, Retirada no Balcão e notificações automáticas no WhatsApp. Faça o upgrade para o Plano Premium para abrir e fechar comandas por mesa, usar QR Code nas mesas e imprimir cupons.
+                No Plano Essencial você já gerencia pedidos online de Delivery, Retirada no Balcão e notificações automáticas no WhatsApp. Faça o upgrade para o Plano Premium para abrir e fechar comandas por mesa, usar QR Code nas mesas e imprimir cupons.
               </p>
               <button
                 type="button"
@@ -7849,7 +7951,7 @@ const CustomerOrders = ({ slug }: { slug: string }) => {
 // --- Subscription Page Component ---
 const SubscriptionPage = ({ slug }: { slug: string }) => {
   useSeoMeta({
-    title: `Assinatura Premium (${slug}) | MaisQueCardapio`,
+    title: `Assinatura (${slug}) | MaisQueCardapio`,
     description: 'Gerencie sua assinatura no MaisQueCardapio.',
     canonicalPath: `/e/${slug}/admin/assinatura`,
     robots: 'noindex, nofollow'
@@ -7857,6 +7959,7 @@ const SubscriptionPage = ({ slug }: { slug: string }) => {
   const navigate = useNavigate();
   const [searchParams] = useSearchParams();
   const [subscription, setSubscription] = useState<any>(null);
+  const [selectedPlanId, setSelectedPlanId] = useState<number>(2);
   const [loading, setLoading] = useState(true);
   const [pixLoading, setPixLoading] = useState(false);
   const [ipLoading, setIpLoading] = useState(false);
@@ -7881,19 +7984,22 @@ const SubscriptionPage = ({ slug }: { slug: string }) => {
       .then(res => res.json())
       .then(data => {
         setSubscription(data);
+        if (data?.plan?.id) {
+          setSelectedPlanId(Number(data.plan.id));
+        }
         setLoading(false);
       })
       .catch(() => setLoading(false));
   }, [slug]);
 
-  const handleGeneratePix = async (months: number = 1) => {
+  const handleGeneratePix = async (planId: number = selectedPlanId, months: number = 1) => {
     setPixLoading(true);
     setErrorMsg('');
     setIpData(null);
     try {
       const res = await apiFetch('/subscription/generate-pix', {
         method: 'POST',
-        body: JSON.stringify({ plan_id: 2, months })
+        body: JSON.stringify({ plan_id: planId, months })
       });
       const data = await res.json();
       if (data.success) {
@@ -7908,14 +8014,14 @@ const SubscriptionPage = ({ slug }: { slug: string }) => {
     }
   };
 
-  const handleGenerateInfinitePay = async (months: number = 1) => {
+  const handleGenerateInfinitePay = async (planId: number = selectedPlanId, months: number = 1) => {
     setIpLoading(true);
     setErrorMsg('');
     setPixData(null);
     try {
       const res = await apiFetch('/subscription/infinitepay-checkout', {
         method: 'POST',
-        body: JSON.stringify({ plan_id: 2, months })
+        body: JSON.stringify({ plan_id: planId, months })
       });
       const data = await res.json();
       if (data.success) {
@@ -7946,21 +8052,35 @@ const SubscriptionPage = ({ slug }: { slug: string }) => {
     );
   }
 
+  const availablePlans: any[] =
+    Array.isArray(subscription?.available_plans) && subscription.available_plans.length > 0
+      ? subscription.available_plans
+      : [
+          { id: 1, name: 'Essencial', price: 19.9, max_products: 10, enable_tables: false, enable_reservations: false },
+          { id: 2, name: 'Premium', price: 49.9, max_products: 100, enable_tables: true, enable_reservations: true }
+        ];
+  const chosenPlan = availablePlans.find((p) => Number(p.id) === Number(selectedPlanId)) || availablePlans[availablePlans.length - 1];
+  const monthlyPrice = Number(chosenPlan?.price) || 19.9;
+
   const returnedStatus = searchParams.get('status');
   const paymentOptions = subscription?.payment_options || { pix_enabled: true, infinitepay_enabled: false, support_whatsapp: '' };
   const supportPhone = (pixData?.support_whatsapp || paymentOptions.support_whatsapp || '').replace(/\D/g, '');
   const waReceiptUrl = supportPhone
     ? `https://wa.me/${supportPhone}?text=${encodeURIComponent(
-        `💰 *Comprovante de Pagamento - Mensalidade*\n\n📋 Pedido: #${pixData?.payment_id}\n🏪 Plano: ${pixData?.plan_name || 'Premium'}\n💵 Valor: R$ ${pixData?.amount?.toFixed(2)}\n\nSegue o comprovante de pagamento.`
+        `💰 *Comprovante de Pagamento - Mensalidade*\n\n📋 Pedido: #${pixData?.payment_id}\n🏪 Plano: ${pixData?.plan_name || chosenPlan?.name || 'Essencial'}\n💵 Valor: R$ ${pixData?.amount?.toFixed(2)}\n\nSegue o comprovante de pagamento.`
       )}`
     : '';
+
+  const isTrial = Boolean(subscription?.is_trial);
+  const isExpired = Boolean(subscription?.is_access_expired);
+  const trialDaysLeft = Number(subscription?.trial_days_left ?? 0);
 
   return (
     <div className="min-h-screen bg-zinc-950 text-white pb-8">
       {/* Header */}
       <div className="bg-zinc-900 border-b border-zinc-800 p-4 sticky top-0 z-10">
         <div className="max-w-lg mx-auto flex items-center justify-between">
-          <button onClick={() => navigate(`/e/${slug}/admin`)} className="text-zinc-400 hover:text-white">
+          <button onClick={() => navigate(`/e/${slug}/admin`)} className="text-zinc-400 hover:text-white cursor-pointer">
             <ChevronRight className="w-6 h-6 rotate-180" />
           </button>
           <h1 className="font-black text-lg">Assinatura</h1>
@@ -7983,15 +8103,15 @@ const SubscriptionPage = ({ slug }: { slug: string }) => {
             </div>
             <div>
               <p className="text-xs text-zinc-500 uppercase font-bold">Plano Atual</p>
-              <p className="text-xl font-black">{subscription?.plan?.name || 'Gratuito'}</p>
+              <p className="text-xl font-black">{subscription?.plan?.name || 'Essencial'}</p>
             </div>
           </div>
 
           <div className="grid grid-cols-2 gap-4 pt-4 border-t border-zinc-800">
             <div>
               <p className="text-xs text-zinc-500">Status</p>
-              <p className={`font-bold ${subscription?.status === 'active' ? 'text-green-500' : 'text-yellow-500'}`}>
-                {subscription?.status === 'active' ? 'Ativo' : 'Pendente'}
+              <p className={`font-bold ${isExpired ? 'text-red-400' : isTrial ? 'text-orange-400' : 'text-green-500'}`}>
+                {isExpired ? 'Expirado' : isTrial ? `Teste grátis (${trialDaysLeft}d)` : 'Ativo'}
               </p>
             </div>
             <div>
@@ -8001,7 +8121,7 @@ const SubscriptionPage = ({ slug }: { slug: string }) => {
                   ? new Date(subscription.paid_until).toLocaleDateString('pt-BR')
                   : subscription?.trial_ends_at 
                     ? new Date(subscription.trial_ends_at).toLocaleDateString('pt-BR')
-                    : 'N/A'}
+                    : 'Ativo'}
               </p>
             </div>
           </div>
@@ -8036,7 +8156,9 @@ const SubscriptionPage = ({ slug }: { slug: string }) => {
           <div className="bg-zinc-900 rounded-2xl p-6 border border-emerald-500/40 space-y-4 text-center">
             <CheckCircle className="w-10 h-10 text-emerald-400 mx-auto" />
             <h3 className="font-black text-lg">Checkout InfinitePay</h3>
-            <p className="text-xs text-zinc-400 font-mono">NSU: {ipData.order_nsu} • R$ {Number(ipData.amount || 0).toFixed(2)}</p>
+            <p className="text-xs text-zinc-400 font-mono">
+              {ipData.plan_name} • NSU: {ipData.order_nsu} • R$ {Number(ipData.amount || 0).toFixed(2)}
+            </p>
             <a
               href={ipData.checkout_url}
               target="_blank"
@@ -8048,7 +8170,7 @@ const SubscriptionPage = ({ slug }: { slug: string }) => {
             <button
               type="button"
               onClick={() => handleCopy(ipData.checkout_url)}
-              className="w-full bg-zinc-800 hover:bg-zinc-700 text-white py-3 rounded-xl font-bold flex items-center justify-center gap-2 transition-colors"
+              className="w-full bg-zinc-800 hover:bg-zinc-700 text-white py-3 rounded-xl font-bold flex items-center justify-center gap-2 transition-colors cursor-pointer"
             >
               {copied ? <Check className="w-4 h-4" /> : <Copy className="w-4 h-4" />}
               {copied ? 'Link Copiado!' : 'Copiar Link de Pagamento'}
@@ -8056,7 +8178,7 @@ const SubscriptionPage = ({ slug }: { slug: string }) => {
             <button
               type="button"
               onClick={() => setIpData(null)}
-              className="text-xs text-zinc-400 hover:text-white underline"
+              className="text-xs text-zinc-400 hover:text-white underline cursor-pointer"
             >
               Voltar às opções
             </button>
@@ -8066,9 +8188,9 @@ const SubscriptionPage = ({ slug }: { slug: string }) => {
             <div className="flex items-center justify-between">
               <div className="flex items-center gap-2 text-orange-500">
                 <QrCode className="w-5 h-5" />
-                <span className="font-bold uppercase text-sm">Pague com PIX</span>
+                <span className="font-bold uppercase text-sm">Pague com PIX ({pixData.plan_name})</span>
               </div>
-              <button type="button" onClick={() => setPixData(null)} className="text-xs text-zinc-400 hover:text-white underline">
+              <button type="button" onClick={() => setPixData(null)} className="text-xs text-zinc-400 hover:text-white underline cursor-pointer">
                 Voltar
               </button>
             </div>
@@ -8084,7 +8206,7 @@ const SubscriptionPage = ({ slug }: { slug: string }) => {
               </div>
               <button
                 onClick={() => handleCopy(pixData.pix_code)}
-                className="w-full bg-zinc-800 hover:bg-zinc-700 text-white py-3 rounded-xl font-bold flex items-center justify-center gap-2 transition-colors"
+                className="w-full bg-zinc-800 hover:bg-zinc-700 text-white py-3 rounded-xl font-bold flex items-center justify-center gap-2 transition-colors cursor-pointer"
               >
                 {copied ? <Check className="w-5 h-5" /> : <Copy className="w-5 h-5" />}
                 {copied ? 'Copiado!' : 'Copiar Código PIX'}
@@ -8108,39 +8230,63 @@ const SubscriptionPage = ({ slug }: { slug: string }) => {
           </div>
         ) : (
           <div className="bg-zinc-900 rounded-2xl p-6 border border-zinc-800 space-y-4">
-            <h3 className="font-bold text-zinc-400 uppercase text-xs tracking-widest">Pagar Mensalidade</h3>
+            <h3 className="font-bold text-zinc-400 uppercase text-xs tracking-widest">Escolha o Plano e Pague</h3>
+
+            <div className="grid grid-cols-2 gap-2.5">
+              {availablePlans.map((p: any) => {
+                const isSelected = Number(selectedPlanId) === Number(p.id);
+                return (
+                  <button
+                    key={p.id}
+                    type="button"
+                    onClick={() => setSelectedPlanId(Number(p.id))}
+                    className={cn(
+                      "p-3.5 rounded-xl border text-left transition-all cursor-pointer",
+                      isSelected
+                        ? "border-orange-500 bg-orange-500/15 text-white"
+                        : "border-zinc-800 bg-zinc-950 text-zinc-400 hover:border-zinc-700"
+                    )}
+                  >
+                    <p className="font-bold text-sm text-white">{p.name}</p>
+                    <p className="text-xs font-bold text-orange-400 mt-0.5">
+                      R$ {Number(p.price || 0).toFixed(2).replace('.', ',')}/mês
+                    </p>
+                  </button>
+                );
+              })}
+            </div>
 
             {!paymentOptions.pix_enabled && !paymentOptions.infinitepay_enabled ? (
               <p className="text-xs text-amber-400">Nenhuma forma de pagamento configurada no SuperAdmin no momento.</p>
             ) : (
               <div className="space-y-3">
-                {[
-                  { months: 1, label: 'Premium - 1 mês', price: 'R$ 49,90' },
-                  { months: 3, label: 'Premium - 3 meses', price: 'R$ 149,70' },
-                  { months: 12, label: 'Premium - 12 meses', price: 'R$ 598,80' },
-                ].map((opt) => (
-                  <div key={opt.months} className="p-4 bg-zinc-800 rounded-xl space-y-3">
+                {[1, 3, 12].map((months) => (
+                  <div key={months} className="p-4 bg-zinc-800 rounded-xl space-y-3">
                     <div className="flex justify-between items-center">
                       <div>
-                        <p className="font-bold">{opt.label}</p>
-                        <p className="text-xs text-zinc-400">{opt.price}</p>
+                        <p className="font-bold">
+                          {chosenPlan?.name} - {months === 1 ? '1 mês' : `${months} meses`}
+                        </p>
+                        <p className="text-xs text-zinc-400">
+                          R$ {(monthlyPrice * months).toFixed(2).replace('.', ',')}
+                        </p>
                       </div>
                     </div>
                     <div className="flex flex-wrap gap-2">
                       {paymentOptions.pix_enabled && (
                         <button
-                          onClick={() => handleGeneratePix(opt.months)}
+                          onClick={() => handleGeneratePix(selectedPlanId, months)}
                           disabled={pixLoading || ipLoading}
-                          className="flex-1 bg-orange-500 hover:bg-orange-600 text-white px-4 py-2.5 rounded-xl font-bold text-xs disabled:opacity-50 transition-colors"
+                          className="flex-1 bg-orange-500 hover:bg-orange-600 text-white px-4 py-2.5 rounded-xl font-bold text-xs disabled:opacity-50 transition-colors cursor-pointer"
                         >
                           {pixLoading ? '...' : 'PIX'}
                         </button>
                       )}
                       {paymentOptions.infinitepay_enabled && (
                         <button
-                          onClick={() => handleGenerateInfinitePay(opt.months)}
+                          onClick={() => handleGenerateInfinitePay(selectedPlanId, months)}
                           disabled={ipLoading || pixLoading}
-                          className="flex-1 bg-emerald-600 hover:bg-emerald-700 text-white px-4 py-2.5 rounded-xl font-bold text-xs disabled:opacity-50 transition-colors"
+                          className="flex-1 bg-emerald-600 hover:bg-emerald-700 text-white px-4 py-2.5 rounded-xl font-bold text-xs disabled:opacity-50 transition-colors cursor-pointer"
                         >
                           {ipLoading ? '...' : 'InfinitePay'}
                         </button>
@@ -8155,24 +8301,28 @@ const SubscriptionPage = ({ slug }: { slug: string }) => {
 
         {/* Benefícios */}
         <div className="bg-zinc-900 rounded-2xl p-6 border border-zinc-800 space-y-4">
-          <h3 className="font-bold text-zinc-400 uppercase text-xs tracking-widest">Benefícios do Premium</h3>
+          <h3 className="font-bold text-zinc-400 uppercase text-xs tracking-widest">
+            O que está incluso no {chosenPlan?.name}
+          </h3>
           <ul className="space-y-2 text-sm">
             <li className="flex items-center gap-2">
               <Check className="w-4 h-4 text-green-500" />
-              Até 100 produtos
+              Até {chosenPlan?.max_products || 10} produtos e 0% de comissão
             </li>
             <li className="flex items-center gap-2">
               <Check className="w-4 h-4 text-green-500" />
-              Sistema de reservas
+              Delivery por bairro, retirada no balcão, PIX e InfinitePay
             </li>
             <li className="flex items-center gap-2">
               <Check className="w-4 h-4 text-green-500" />
-              IA para insights
+              Notificações automáticas no WhatsApp via QR Code
             </li>
-            <li className="flex items-center gap-2">
-              <Check className="w-4 h-4 text-green-500" />
-              Notificações WhatsApp via QR Code
-            </li>
+            {chosenPlan?.enable_tables && (
+              <li className="flex items-center gap-2">
+                <Check className="w-4 h-4 text-orange-400" />
+                Mesas QR Code, Comandas Abertas, Cupom 80mm e Reservas
+              </li>
+            )}
           </ul>
         </div>
       </div>

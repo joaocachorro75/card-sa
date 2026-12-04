@@ -494,7 +494,7 @@ async function initDatabase() {
   // Seed demo data if empty
   const [plans] = await connection.execute("SELECT COUNT(*) as count FROM plans");
   if ((plans as any)[0].count === 0) {
-    await connection.execute("INSERT INTO plans (name, price, max_products, enable_ai, enable_reservations, enable_automation, enable_tables) VALUES (?, ?, ?, ?, ?, ?, ?)", ["Gratuito", 0, 10, 0, 0, 1, 0]);
+    await connection.execute("INSERT INTO plans (name, price, max_products, enable_ai, enable_reservations, enable_automation, enable_tables) VALUES (?, ?, ?, ?, ?, ?, ?)", ["Essencial", 19.90, 10, 0, 0, 1, 0]);
     await connection.execute("INSERT INTO plans (name, price, max_products, enable_ai, enable_reservations, enable_automation, enable_tables) VALUES (?, ?, ?, ?, ?, ?, ?)", ["Premium", 49.90, 100, 1, 1, 1, 1]);
     await connection.execute("INSERT INTO establishments (name, slug, owner_whatsapp, password, plan_id) VALUES (?, ?, ?, ?, ?)", ["MaisQueCardapio Demo", "demo", "5511999999999", "admin123", 2]);
     
@@ -524,6 +524,15 @@ async function initDatabase() {
     for (let i = 1; i <= 5; i++) await connection.execute("INSERT INTO tables (establishment_id, number) VALUES (?, ?)", [estId, i]);
     
     console.log("Demo data seeded");
+  } else {
+    // Migração segura de bancos existentes: renomeia plano padrão legado "Gratuito" (R$ 0) para "Essencial" (R$ 19,90 após 7 dias grátis)
+    try {
+      await connection.execute(
+        "UPDATE plans SET name = 'Essencial', price = 19.90 WHERE id = 1 AND LOWER(name) = 'gratuito' AND (price = 0 OR price IS NULL)"
+      );
+    } catch (e) {
+      console.log("Migração plano Essencial:", e);
+    }
   }
 
   // Sincronizar nome, capa e imagens da loja demo em bancos já existentes (sem sobrescrever uploads personalizados)
@@ -725,19 +734,67 @@ const getEstablishment = async (req: any, res: any, next: any) => {
   next();
 };
 
+const TRIAL_DAYS = 7;
+
+function parseSubscriptionPaymentMeta(payment: any): { planId: number; months: number } {
+  const notes = String(payment?.notes || '');
+  const metaMatch = notes.match(/\[plan_id:(\d+);months:(\d+)\]/i);
+  if (metaMatch) {
+    return {
+      planId: Math.max(1, parseInt(metaMatch[1], 10) || 2),
+      months: Math.max(1, parseInt(metaMatch[2], 10) || 1),
+    };
+  }
+  const amount = parseFloat(String(payment?.amount || 0)) || 0;
+  const planId = amount > 0 && amount < 40 ? 1 : 2;
+  const monthsMatch = notes.match(/\((\d+)\s*m[eê]s/i);
+  const months = monthsMatch ? Math.max(1, parseInt(monthsMatch[1], 10) || 1) : 1;
+  return { planId, months };
+}
+
+function computeSubscriptionDates(est: any) {
+  const now = new Date();
+  const todayStart = new Date(now.getFullYear(), now.getMonth(), now.getDate());
+  const paidUntil = est?.paid_until ? new Date(est.paid_until) : null;
+  const trialEndsAt = est?.trial_ends_at ? new Date(est.trial_ends_at) : null;
+
+  const isPaidActive = Boolean(paidUntil && paidUntil >= todayStart);
+  const isTrial = !isPaidActive && Boolean(trialEndsAt) && (est?.status === 'trial' || !paidUntil);
+  const trialDaysLeft = trialEndsAt
+    ? Math.max(0, Math.ceil((trialEndsAt.getTime() - todayStart.getTime()) / 86400000))
+    : 0;
+  const isTrialExpired = Boolean(isTrial && trialEndsAt && trialEndsAt < todayStart);
+  const isPaidExpired = Boolean(paidUntil && paidUntil < todayStart);
+  const isAccessExpired = est?.status === 'expired' || isTrialExpired || isPaidExpired;
+
+  return {
+    isTrial,
+    trialDaysLeft,
+    isTrialExpired,
+    isPaidActive,
+    isPaidExpired,
+    isAccessExpired,
+  };
+}
+
 async function getEstablishmentPlanFeatures(establishment: any) {
-  const planId = establishment?.plan_id || 1;
+  const planId = Number(establishment?.plan_id) || 1;
   const [rows] = await pool.execute("SELECT * FROM plans WHERE id = ?", [planId]);
   const plan = (rows as any[])[0];
-  const isPaidOrPremium = plan ? (parseFloat(plan.price) > 0 || Number(plan.id) !== 1) : Number(planId) !== 1;
+  const isPremium = plan
+    ? Number(plan.id) !== 1 &&
+      (Number(plan.enable_tables) === 1 || Number(plan.max_products) > 10 || parseFloat(plan.price) >= 35)
+    : planId !== 1;
   return {
     plan,
-    isPremium: isPaidOrPremium,
-    maxProducts: Number(plan?.max_products) || (isPaidOrPremium ? 100 : 10),
-    enableAi: plan ? Number(plan.enable_ai) === 1 : isPaidOrPremium,
-    enableReservations: plan ? Number(plan.enable_reservations) === 1 : isPaidOrPremium,
+    isPremium,
+    maxProducts: Number(plan?.max_products) || (isPremium ? 100 : 10),
+    enableAi: plan ? Number(plan.enable_ai) === 1 : isPremium,
+    enableReservations: plan ? Number(plan.enable_reservations) === 1 : isPremium,
     enableAutomation: plan ? Number(plan.enable_automation ?? 1) === 1 : true,
-    enableTables: plan?.enable_tables !== undefined ? Number(plan.enable_tables) === 1 : isPaidOrPremium,
+    enableTables: plan?.enable_tables !== undefined && plan?.enable_tables !== null
+      ? Number(plan.enable_tables) === 1
+      : isPremium,
   };
 }
 
@@ -929,15 +986,29 @@ async function notifySuperAdmin(type: 'signup' | 'payment' | 'renewal', message:
 
 // Routes
 app.post("/api/public/register", async (req, res) => {
-  const { name, slug, owner_whatsapp, password } = req.body;
+  const { name, slug, owner_whatsapp, password, plan_id } = req.body;
   const normalizedWhatsapp = normalizeWhatsApp(owner_whatsapp);
 
   try {
+    const requestedPlanId = Number(plan_id) || 1;
+    const [planRows] = await pool.execute("SELECT * FROM plans WHERE id = ?", [requestedPlanId]);
+    let chosenPlan = (planRows as any[])[0];
+    if (!chosenPlan) {
+      const [fallbackRows] = await pool.execute("SELECT * FROM plans WHERE id = 1");
+      chosenPlan = (fallbackRows as any[])[0] || { id: 1, name: "Essencial", price: 19.90 };
+    }
+    const finalPlanId = Number(chosenPlan.id) || 1;
+    const finalPlanName = chosenPlan.name || (finalPlanId === 2 ? "Premium" : "Essencial");
+    const finalPlanPrice = parseFloat(chosenPlan.price) || (finalPlanId === 2 ? 49.90 : 19.90);
+
     const [result] = await pool.execute(
-      "INSERT INTO establishments (name, slug, owner_whatsapp, password, plan_id) VALUES (?, ?, ?, ?, ?)",
-      [name, slug, normalizedWhatsapp, password, 1]
+      "INSERT INTO establishments (name, slug, owner_whatsapp, password, plan_id, status, trial_ends_at) VALUES (?, ?, ?, ?, ?, ?, DATE_ADD(CURDATE(), INTERVAL 7 DAY))",
+      [name, slug, normalizedWhatsapp, password, finalPlanId, "trial"]
     );
     const estId = (result as any).insertId;
+    const trialEndsDate = new Date(Date.now() + TRIAL_DAYS * 86400000);
+    const trialEndsIso = trialEndsDate.toISOString().split("T")[0];
+    const trialEndsBr = trialEndsDate.toLocaleDateString("pt-BR");
 
     const defaults = [
       [estId, "store_name", name],
@@ -961,16 +1032,29 @@ app.post("/api/public/register", async (req, res) => {
       [estId, "Centro", 5.0]
     );
 
+    // Criar 5 mesas iniciais para quem testa o plano Premium já poder usar QR Codes de mesa na hora
+    for (let i = 1; i <= 5; i++) {
+      await pool.execute("INSERT INTO tables (establishment_id, number) VALUES (?, ?)", [estId, i]);
+    }
+
     const publicUrl = getPublicBaseUrl(req);
-    const welcomeMessage = `🎉 *Bem-vindo ao MaisQueCardapio!*\n\nSeu cardápio digital foi criado com sucesso!\n\n🌐 *Seu Cardápio:* ${publicUrl}/e/${slug}\n⚙️ *Painel Admin:* ${publicUrl}/e/${slug}/admin\n📱 *WhatsApp:* ${normalizedWhatsapp}\n\nAcesse seu painel para configurar produtos, categorias e conectar seu WhatsApp via QR Code!`;
+    const welcomeMessage = `🎉 *Bem-vindo ao MaisQueCardapio!*\n\nSeu cardápio digital foi criado com *${TRIAL_DAYS} dias grátis* no plano *${finalPlanName}* (até ${trialEndsBr})!\n\n🌐 *Seu Cardápio:* ${publicUrl}/e/${slug}\n⚙️ *Painel Admin:* ${publicUrl}/e/${slug}/admin\n📱 *WhatsApp:* ${normalizedWhatsapp}\n💰 *Após o teste:* R$ ${finalPlanPrice.toFixed(2).replace('.', ',')}/mês (ou alterne entre Essencial e Premium no painel)\n\nAcesse seu painel para configurar produtos, categorias e conectar seu WhatsApp via QR Code!`;
     await sendWhatsAppMessage(normalizedWhatsapp, welcomeMessage, { useSuperAdmin: true });
 
     await notifySuperAdmin(
       'signup',
-      `🆕 *Nova Contratação / Cadastro*\n\n🏪 *Loja:* ${name}\n🌐 *Link:* ${publicUrl}/e/${slug}\n📱 *WhatsApp:* ${normalizedWhatsapp}\n📋 *Plano:* Gratuito`
+      `🆕 *Novo Cadastro (7 dias grátis)*\n\n🏪 *Loja:* ${name}\n🌐 *Link:* ${publicUrl}/e/${slug}\n📱 *WhatsApp:* ${normalizedWhatsapp}\n📋 *Plano escolhido:* ${finalPlanName} (R$ ${finalPlanPrice.toFixed(2)}/mês após ${trialEndsBr})`
     );
 
-    res.json({ id: estId, slug, whatsapp: normalizedWhatsapp });
+    res.json({
+      id: estId,
+      slug,
+      whatsapp: normalizedWhatsapp,
+      plan_id: finalPlanId,
+      plan_name: finalPlanName,
+      status: "trial",
+      trial_ends_at: trialEndsIso,
+    });
   } catch (e) { res.status(400).json({ error: "Slug em uso" }); }
 });
 
@@ -1035,7 +1119,7 @@ app.get("/api/public/plans", async (req, res) => {
     const [rows] = await pool.execute("SELECT * FROM plans");
     const plans = (rows as any[])
       .map((p) => {
-        const isPaidOrPremium = parseFloat(p.price) > 0 || Number(p.id) !== 1;
+        const isPremium = Number(p.id) !== 1 && (Number(p.enable_tables) === 1 || Number(p.max_products) > 10 || parseFloat(p.price) >= 35);
         return {
           id: p.id,
           name: p.name,
@@ -1043,7 +1127,8 @@ app.get("/api/public/plans", async (req, res) => {
           max_products: Number(p.max_products) || 0,
           enable_reservations: Number(p.enable_reservations) === 1 ? 1 : 0,
           enable_automation: Number(p.enable_automation ?? 1) === 1 ? 1 : 0,
-          enable_tables: Number(p.enable_tables ?? (isPaidOrPremium ? 1 : 0)) === 1 ? 1 : 0,
+          enable_tables: Number(p.enable_tables ?? (isPremium ? 1 : 0)) === 1 ? 1 : 0,
+          trial_days: TRIAL_DAYS,
         };
       })
       .sort((a, b) => a.price - b.price);
@@ -2919,7 +3004,7 @@ app.post('/api/sync/order', async (req, res) => {
       slug = await generateUniqueSlug(name);
       
       // Determinar plano baseado no valor do pedido
-      const planId = order.price && order.price >= 49 ? 2 : 1; // 2 = Premium, 1 = Gratuito
+      const planId = order.price && order.price >= 49 ? 2 : 1; // 2 = Premium, 1 = Essencial
       
       const [result] = await pool.execute(
         `INSERT INTO establishments (name, slug, owner_whatsapp, password, plan_id, status) 
@@ -2970,7 +3055,7 @@ app.post('/api/sync/order', async (req, res) => {
     // Enviar notificação WhatsApp para o cliente
     const publicUrl = getPublicBaseUrl(req);
     const accessUrl = `${publicUrl}/e/${slug}`;
-    const planName = order.price && order.price >= 49 ? 'Premium' : 'Gratuito';
+    const planName = order.price && order.price >= 49 ? 'Premium' : 'Essencial';
     
     const welcomeMessage = `🍽️ *Bem-vindo ao Mais Que Cardápio!*
 
@@ -3088,10 +3173,14 @@ _Equipe To-Ligado.com_`;
 app.get('/api/e/subscription', async (req: any, res) => {
   try {
     const features = await getEstablishmentPlanFeatures(req.establishment);
+    const subDates = computeSubscriptionDates(req.establishment);
     
     res.json({
-      plan: features.plan?.name || 'Gratuito',
+      plan: features.plan?.name || 'Essencial',
       status: req.establishment.status,
+      trial_ends_at: req.establishment.trial_ends_at || null,
+      paid_until: req.establishment.paid_until || null,
+      ...subDates,
       maxProducts: features.maxProducts,
       features: {
         ai: features.enableAi,
@@ -3125,22 +3214,89 @@ app.post('/api/e/upgrade', async (req: any, res) => {
 // SISTEMA DE LEMBRETES E RENOVAÇÃO
 // ============================================
 
-// Verificar assinaturas expirando e enviar lembretes
+// Verificar assinaturas e períodos de teste expirando e enviar lembretes
 async function checkExpiringSubscriptions() {
   try {
-    // Buscar estabelecimentos Premium expirando em 7 dias
+    // 1) Testes grátis de 7 dias expirando em 2 dias
+    const [trialsExpiring] = await pool.execute(`
+      SELECT e.*, p.name as plan_name, p.price as plan_price
+      FROM establishments e
+      JOIN plans p ON e.plan_id = p.id
+      WHERE e.status = 'trial'
+      AND e.trial_ends_at IS NOT NULL
+      AND e.trial_ends_at = DATE_ADD(CURDATE(), INTERVAL 2 DAY)
+    `);
+
+    for (const est of trialsExpiring as any[]) {
+      const [recentReminder] = await pool.execute(`
+        SELECT id FROM reminders_sent
+        WHERE establishment_id = ? AND type = 'trial_expiring_2d'
+        AND sent_at > DATE_SUB(NOW(), INTERVAL 2 DAY)
+      `, [est.id]);
+
+      if ((recentReminder as any[]).length === 0) {
+        const priceFmt = (parseFloat(est.plan_price) || 19.90).toFixed(2).replace('.', ',');
+        const message = `⏰ *Seu teste grátis de 7 dias termina em 2 dias!*
+
+🍽️ *MaisQueCardapio*
+
+Olá! Seu período de teste no plano *${est.plan_name}* está terminando.
+
+Escolha seu plano para continuar vendendo com *0% de comissão*:
+✅ *Essencial:* R$ 19,90/mês (até 10 produtos + Delivery + WhatsApp)
+✅ *Premium:* R$ 49,90/mês (até 100 produtos + Mesas QR + Comandas + Cupom 80mm)
+
+💰 *Plano atual (${est.plan_name}):* R$ ${priceFmt}/mês
+🔗 ${getPublicBaseUrl()}/e/${est.slug}/admin/assinatura
+
+_Equipe To-Ligado.com_`;
+
+        await sendWhatsAppMessage(est.owner_whatsapp, message, { useSuperAdmin: true });
+        await notifySuperAdmin('renewal', `⏰ *Teste grátis terminando (2d)*\n\n🏪 ${est.name}\n📋 ${est.plan_name}\n📱 ${est.owner_whatsapp}`);
+        await pool.execute('INSERT INTO reminders_sent (establishment_id, type) VALUES (?, ?)', [est.id, 'trial_expiring_2d']);
+      }
+    }
+
+    // 2) Testes grátis expirados
+    const [expiredTrials] = await pool.execute(`
+      SELECT e.*, p.name as plan_name, p.price as plan_price
+      FROM establishments e
+      JOIN plans p ON e.plan_id = p.id
+      WHERE e.status = 'trial'
+      AND e.trial_ends_at IS NOT NULL
+      AND e.trial_ends_at < CURDATE()
+    `);
+
+    for (const est of expiredTrials as any[]) {
+      await pool.execute("UPDATE establishments SET status = 'expired' WHERE id = ?", [est.id]);
+      const message = `⚠️ *Seu teste grátis de 7 dias encerrou*
+
+🍽️ *MaisQueCardapio*
+
+Para manter sua loja *${est.name}* vendendo online sem comissão por pedido, ative sua assinatura agora via PIX ou InfinitePay:
+
+✅ *Essencial:* R$ 19,90/mês
+✅ *Premium:* R$ 49,90/mês
+
+🔗 Ativar agora: ${getPublicBaseUrl()}/e/${est.slug}/admin/assinatura
+
+_Equipe To-Ligado.com_`;
+
+      await sendWhatsAppMessage(est.owner_whatsapp, message, { useSuperAdmin: true });
+      await notifySuperAdmin('renewal', `⚠️ *Teste grátis expirado*\n\n🍽️ ${est.name}\n📋 ${est.plan_name}\n📱 ${est.owner_whatsapp}`);
+    }
+
+    // 3) Assinaturas ativas expirando em 7 dias (Essencial ou Premium)
     const [expiring7days] = await pool.execute(`
-      SELECT e.*, p.name as plan_name 
+      SELECT e.*, p.name as plan_name, p.price as plan_price
       FROM establishments e 
       JOIN plans p ON e.plan_id = p.id
-      WHERE e.plan_id = 2 
-      AND e.paid_until IS NOT NULL 
+      WHERE e.paid_until IS NOT NULL 
       AND e.paid_until = DATE_ADD(CURDATE(), INTERVAL 7 DAY)
       AND e.status = 'active'
     `);
     
     for (const est of expiring7days as any[]) {
-      // Verificar se já enviou lembrete nos últimos 3 dias
       const [recentReminder] = await pool.execute(`
         SELECT id FROM reminders_sent 
         WHERE establishment_id = ? AND type = 'expiring_7d' 
@@ -3148,18 +3304,14 @@ async function checkExpiringSubscriptions() {
       `, [est.id]);
       
       if ((recentReminder as any[]).length === 0) {
+        const priceFmt = (parseFloat(est.plan_price) || 49.90).toFixed(2).replace('.', ',');
         const message = `⏰ *Lembrete: Sua assinatura expira em 7 dias!*
 
-🍽️ *Mais Que Cardápio*
+🍽️ *MaisQueCardapio*
 
-Olá! Sua assinatura Premium expira em *7 dias*.
+Olá! Sua assinatura *${est.plan_name}* expira em *7 dias*.
 
-Para manter seus benefícios:
-✅ Até 100 produtos
-✅ IA para insights
-✅ Sistema de reservas
-
-💰 *Renove agora:* R$ 49,90/mês
+💰 *Renove agora:* R$ ${priceFmt}/mês (0% de comissão por pedido)
 🔗 ${getPublicBaseUrl()}/e/${est.slug}/admin/assinatura
 
 Dúvidas? Responda esta mensagem!
@@ -3167,25 +3319,20 @@ Dúvidas? Responda esta mensagem!
 _Equipe To-Ligado.com_`;
         
         await sendWhatsAppMessage(est.owner_whatsapp, message, { useSuperAdmin: true });
-        await notifySuperAdmin('renewal', `⏰ *Lembrete 7 dias enviado*\n\n🏪 ${est.name}\n📱 ${est.owner_whatsapp}`);
-        
-        // Registrar lembrete enviado
+        await notifySuperAdmin('renewal', `⏰ *Lembrete 7 dias enviado*\n\n🏪 ${est.name}\n📋 ${est.plan_name}\n📱 ${est.owner_whatsapp}`);
         await pool.execute(
           'INSERT INTO reminders_sent (establishment_id, type) VALUES (?, ?)',
           [est.id, 'expiring_7d']
         );
-        
-        console.log(`📢 Lembrete 7 dias enviado para ${est.name}`);
       }
     }
     
-    // Buscar estabelecimentos Premium expirando em 3 dias
+    // 4) Assinaturas ativas expirando em 3 dias
     const [expiring3days] = await pool.execute(`
-      SELECT e.*, p.name as plan_name 
+      SELECT e.*, p.name as plan_name, p.price as plan_price
       FROM establishments e 
       JOIN plans p ON e.plan_id = p.id
-      WHERE e.plan_id = 2 
-      AND e.paid_until IS NOT NULL 
+      WHERE e.paid_until IS NOT NULL 
       AND e.paid_until = DATE_ADD(CURDATE(), INTERVAL 3 DAY)
       AND e.status = 'active'
     `);
@@ -3198,65 +3345,57 @@ _Equipe To-Ligado.com_`;
       `, [est.id]);
       
       if ((recentReminder as any[]).length === 0) {
+        const priceFmt = (parseFloat(est.plan_price) || 49.90).toFixed(2).replace('.', ',');
         const message = `🚨 *URGENTE: Sua assinatura expira em 3 dias!*
 
-🍽️ *Mais Que Cardápio*
+🍽️ *MaisQueCardapio*
 
-Olá! Sua assinatura Premium expira em *3 dias*!
+Olá! Sua assinatura *${est.plan_name}* expira em *3 dias*!
 
-⚠️ Após a expiração, você voltará para o plano Gratuito (apenas 10 produtos).
-
-💰 *Renove agora:* R$ 49,90/mês
+💰 *Renove agora:* R$ ${priceFmt}/mês
 🔗 ${getPublicBaseUrl()}/e/${est.slug}/admin/assinatura
 
-Não perca seus benefícios!
+Não deixe seu cardápio parar!
 
 _Equipe To-Ligado.com_`;
         
         await sendWhatsAppMessage(est.owner_whatsapp, message, { useSuperAdmin: true });
-        await notifySuperAdmin('renewal', `⏰ *Lembrete 3 dias enviado*\n\n🏪 ${est.name}\n📱 ${est.owner_whatsapp}`);
+        await notifySuperAdmin('renewal', `⏰ *Lembrete 3 dias enviado*\n\n🏪 ${est.name}\n📋 ${est.plan_name}\n📱 ${est.owner_whatsapp}`);
         await pool.execute('INSERT INTO reminders_sent (establishment_id, type) VALUES (?, ?)', [est.id, 'expiring_3d']);
-        console.log(`📢 Lembrete 3 dias enviado para ${est.name}`);
       }
     }
     
-    // Buscar estabelecimentos expirados
+    // 5) Assinaturas pagas expiradas
     const [expired] = await pool.execute(`
-      SELECT e.*, p.name as plan_name 
+      SELECT e.*, p.name as plan_name, p.price as plan_price
       FROM establishments e 
       JOIN plans p ON e.plan_id = p.id
-      WHERE e.plan_id = 2 
-      AND e.paid_until IS NOT NULL 
+      WHERE e.paid_until IS NOT NULL 
       AND e.paid_until < CURDATE()
       AND e.status = 'active'
     `);
     
     for (const est of expired as any[]) {
-      // Rebaixar para Gratuito
-      await pool.execute('UPDATE establishments SET plan_id = 1 WHERE id = ?', [est.id]);
+      await pool.execute("UPDATE establishments SET status = 'expired' WHERE id = ?", [est.id]);
+      const priceFmt = (parseFloat(est.plan_price) || 19.90).toFixed(2).replace('.', ',');
       
       const message = `⚠️ *Assinatura Expirada*
 
-🍽️ *Mais Que Cardápio*
+🍽️ *MaisQueCardapio*
 
-Olá! Sua assinatura Premium expirou.
+Olá! Sua assinatura *${est.plan_name}* expirou.
 
-Seu plano foi alterado para **Gratuito**:
-- Limite: 10 produtos
-- WhatsApp Automático (QR Code), Delivery e Balcão mantidos
-- Sem mesas QR Code, comandas, impressão de cupom e reservas
-
-Para recuperar seus benefícios:
-💰 *Renove:* R$ 49,90/mês
+Renove agora via PIX ou InfinitePay para reativar imediatamente:
+💰 *${est.plan_name}:* R$ ${priceFmt}/mês (ou alterne entre Essencial R$ 19,90 e Premium R$ 49,90)
 🔗 ${getPublicBaseUrl()}/e/${est.slug}/admin/assinatura`;
       
       await sendWhatsAppMessage(est.owner_whatsapp, message, { useSuperAdmin: true });
-      await notifySuperAdmin('renewal', `⚠️ *Assinatura Expirada*\n\n🍽️ ${est.name}\n📱 ${est.owner_whatsapp}\n\nRebaixado para Gratuito.`);
-      
-      console.log(`📉 Estabelecimento ${est.name} rebaixado para Gratuito`);
+      await notifySuperAdmin('renewal', `⚠️ *Assinatura Expirada*\n\n🍽️ ${est.name}\n📋 ${est.plan_name}\n📱 ${est.owner_whatsapp}`);
     }
     
     return { 
+      trialsExpiring: (trialsExpiring as any[]).length,
+      expiredTrials: (expiredTrials as any[]).length,
       expiring7days: (expiring7days as any[]).length,
       expiring3days: (expiring3days as any[]).length,
       expired: (expired as any[]).length
@@ -3276,25 +3415,28 @@ app.post('/api/cron/check-subscriptions', async (req, res) => {
 // Endpoint para renovar assinatura
 app.post('/api/e/renew', async (req: any, res) => {
   try {
-    const { months } = req.body;
-    const monthsToAdd = months || 1;
+    const { months, plan_id } = req.body;
+    const monthsToAdd = Math.max(1, Number(months) || 1);
+    const targetPlanId = Number(plan_id) || Number(req.establishment.plan_id) || 2;
+    const [planRows] = await pool.execute('SELECT * FROM plans WHERE id = ?', [targetPlanId]);
+    const targetPlan = (planRows as any[])[0];
     
     await pool.execute(`
       UPDATE establishments 
-      SET plan_id = 2, 
-          status = 'active',
-          paid_until = COALESCE(DATE_ADD(paid_until, INTERVAL ? MONTH), DATE_ADD(CURDATE(), INTERVAL ? MONTH)),
+      SET status = 'active',
+          plan_id = ?,
+          paid_until = DATE_ADD(GREATEST(COALESCE(paid_until, CURDATE()), CURDATE()), INTERVAL ? MONTH),
           last_payment_at = NOW()
       WHERE id = ?
-    `, [monthsToAdd, monthsToAdd, req.establishment.id]);
+    `, [targetPlanId, monthsToAdd, req.establishment.id]);
     
     const [rows] = await pool.execute('SELECT * FROM establishments WHERE id = ?', [req.establishment.id]);
     const est = (rows as any[])[0];
     
-    const message = `✅ *Assinatura Renovada!*\n\n🍽️ *Mais Que Cardápio*\n\nSua assinatura foi renovada com sucesso!\n\n📋 *Plano:* Premium\n📅 *Válido até:* ${est.paid_until ? new Date(est.paid_until).toLocaleDateString('pt-BR') : 'N/A'}\n\n🔗 ${getPublicBaseUrl(req)}/e/${est.slug}`;
+    const message = `✅ *Assinatura Renovada!*\n\n🍽️ *MaisQueCardapio*\n\nSua assinatura foi renovada com sucesso!\n\n📋 *Plano:* ${targetPlan?.name || 'Premium'}\n📅 *Válido até:* ${est.paid_until ? new Date(est.paid_until).toLocaleDateString('pt-BR') : 'N/A'}\n\n🔗 ${getPublicBaseUrl(req)}/e/${est.slug}`;
     
     await sendWhatsAppMessage(est.owner_whatsapp, message, { useSuperAdmin: true });
-    await notifySuperAdmin('renewal', `✅ *Assinatura Renovada*\n\n🏪 ${est.name}\n📅 ${monthsToAdd} mês(es)`);
+    await notifySuperAdmin('renewal', `✅ *Assinatura Renovada*\n\n🏪 ${est.name}\n📋 ${targetPlan?.name || 'Premium'}\n📅 ${monthsToAdd} mês(es)`);
     
     res.json({ success: true, paidUntil: est.paid_until });
   } catch (error) {
@@ -3439,16 +3581,23 @@ app.post('/api/e/evolution/test', async (req: any, res) => {
 app.post('/api/e/subscription/generate-pix', async (req: any, res) => {
   try {
     const { plan_id, months = 1 } = req.body;
+    const validMonths = [1, 3, 12].includes(Number(months)) ? Number(months) : Math.max(1, Math.min(24, Number(months) || 1));
+    const targetPlanId = Number(plan_id) || Number(req.establishment.plan_id) || 2;
     const ps = await getPlatformSettings();
 
-    const [planRows] = await pool.execute('SELECT * FROM plans WHERE id = ?', [plan_id || 2]);
+    const [planRows] = await pool.execute('SELECT * FROM plans WHERE id = ?', [targetPlanId]);
     const plan = (planRows as any[])[0];
 
     if (!plan) {
       return res.status(404).json({ error: 'Plano não encontrado' });
     }
 
-    const amount = parseFloat(plan.price) * months;
+    const monthlyPrice = parseFloat(plan.price) || 0;
+    if (monthlyPrice <= 0) {
+      return res.status(400).json({ error: 'Este plano não possui valor mensal configurado.' });
+    }
+
+    const amount = Number((monthlyPrice * validMonths).toFixed(2));
     const pixKey = ps.platform_pix_key || process.env.DEFAULT_PIX_KEY || '';
     if (!pixKey) {
       return res.status(400).json({ error: 'Chave PIX da plataforma não configurada no SuperAdmin.' });
@@ -3457,17 +3606,18 @@ app.post('/api/e/subscription/generate-pix', async (req: any, res) => {
 
     const txid = `SUB${req.establishment.id}${Date.now()}`.substring(0, 25);
     const pixCode = generatePixCode(pixKey, amount, merchantName, txid);
+    const notes = `${plan.name} (${validMonths} mês/meses) [plan_id:${plan.id};months:${validMonths}]`;
 
     const [result] = await pool.execute(`
-      INSERT INTO payments (order_id, establishment_id, amount, pix_code, pix_qrcode, status, created_at)
-      VALUES (NULL, ?, ?, ?, ?, 'pending', NOW())
-    `, [req.establishment.id, amount, pixCode, pixCode]);
+      INSERT INTO payments (order_id, establishment_id, amount, pix_code, pix_qrcode, notes, status, created_at)
+      VALUES (NULL, ?, ?, ?, ?, ?, 'pending', NOW())
+    `, [req.establishment.id, amount, pixCode, pixCode, notes]);
 
     const paymentId = (result as any).insertId;
 
     await notifySuperAdmin(
       'payment',
-      `💳 *Novo PIX de Mensalidade Gerado*\n\n🏪 ${req.establishment.name}\n📋 Plano: ${plan.name} (${months} mês(es))\n💰 Valor: R$ ${amount.toFixed(2)}\n🆔 Pagamento #${paymentId}`
+      `💳 *Novo PIX de Mensalidade Gerado*\n\n🏪 ${req.establishment.name}\n📋 Plano: ${plan.name} (${validMonths} mês(es))\n💰 Valor: R$ ${amount.toFixed(2)}\n🆔 Pagamento #${paymentId}`
     );
 
     res.json({
@@ -3476,8 +3626,9 @@ app.post('/api/e/subscription/generate-pix', async (req: any, res) => {
       pix_code: pixCode,
       pix_qrcode: pixCode,
       amount: amount,
+      plan_id: plan.id,
       plan_name: plan.name,
-      months: months,
+      months: validMonths,
       support_whatsapp: ps.platform_support_whatsapp || '',
     });
   } catch (error) {
@@ -3489,26 +3640,34 @@ app.post('/api/e/subscription/generate-pix', async (req: any, res) => {
 // Endpoint para gerar Checkout Link na InfinitePay para mensalidade
 app.post('/api/e/subscription/infinitepay-checkout', async (req: any, res) => {
   try {
-    const { plan_id = 2, months = 1 } = req.body;
+    const { plan_id, months = 1 } = req.body;
+    const validMonths = [1, 3, 12].includes(Number(months)) ? Number(months) : Math.max(1, Math.min(24, Number(months) || 1));
+    const targetPlanId = Number(plan_id) || Number(req.establishment.plan_id) || 2;
     const ps = await getPlatformSettings();
 
     if (ps.infinitepay_enabled !== '1' || !ps.infinitepay_handle) {
       return res.status(400).json({ error: 'InfinitePay não está configurada pelo SuperAdmin.' });
     }
 
-    const [planRows] = await pool.execute('SELECT * FROM plans WHERE id = ?', [plan_id]);
+    const [planRows] = await pool.execute('SELECT * FROM plans WHERE id = ?', [targetPlanId]);
     const plan = (planRows as any[])[0];
     if (!plan) {
       return res.status(404).json({ error: 'Plano não encontrado' });
     }
 
-    const amount = parseFloat(plan.price) * months;
+    const monthlyPrice = parseFloat(plan.price) || 0;
+    if (monthlyPrice <= 0) {
+      return res.status(400).json({ error: 'Este plano não possui valor mensal configurado.' });
+    }
+
+    const amount = Number((monthlyPrice * validMonths).toFixed(2));
     const priceInCents = Math.round(amount * 100);
+    const notes = `${plan.name} (${validMonths} mês/meses) [plan_id:${plan.id};months:${validMonths}]`;
 
     const [insertRes] = await pool.execute(
       `INSERT INTO payments (order_id, establishment_id, amount, payment_method, external_id, checkout_url, notes, status, created_at)
        VALUES (NULL, ?, ?, ?, ?, ?, ?, 'pending', NOW())`,
-      [req.establishment.id, amount, 'infinitepay', null, null, `${plan.name} (${months} mês/meses)`]
+      [req.establishment.id, amount, 'infinitepay', null, null, notes]
     );
     const paymentId = (insertRes as any).insertId;
     const orderNsu = `SUB-${paymentId}`;
@@ -3531,7 +3690,7 @@ app.post('/api/e/subscription/infinitepay-checkout', async (req: any, res) => {
         handle,
         items: [
           {
-            description: `MaisQueCardapio - ${plan.name} (${months} mês/meses)`,
+            description: `MaisQueCardapio - ${plan.name} (${validMonths} mês/meses)`,
             price: priceInCents,
             quantity: 1,
           },
@@ -3558,7 +3717,7 @@ app.post('/api/e/subscription/infinitepay-checkout', async (req: any, res) => {
 
     await notifySuperAdmin(
       'payment',
-      `💳 *Checkout InfinitePay Gerado*\n\n🏪 ${req.establishment.name}\n📋 Plano: ${plan.name} (${months} mês(es))\n💰 Valor: R$ ${amount.toFixed(2)}\n🔖 NSU: ${orderNsu}`
+      `💳 *Checkout InfinitePay Gerado*\n\n🏪 ${req.establishment.name}\n📋 Plano: ${plan.name} (${validMonths} mês(es))\n💰 Valor: R$ ${amount.toFixed(2)}\n🔖 NSU: ${orderNsu}`
     );
 
     res.json({
@@ -3567,8 +3726,9 @@ app.post('/api/e/subscription/infinitepay-checkout', async (req: any, res) => {
       order_nsu: orderNsu,
       checkout_url: checkoutUrl,
       amount,
+      plan_id: plan.id,
       plan_name: plan.name,
-      months,
+      months: validMonths,
     });
   } catch (error) {
     console.error('Erro InfinitePay:', error);
@@ -3595,6 +3755,10 @@ app.post('/api/webhook/infinitepay', async (req, res) => {
       );
       const payment = (pRows as any[])[0];
       if (payment && payment.status !== 'confirmed' && payment.status !== 'paid') {
+        const { planId: paidPlanId, months: paidMonths } = parseSubscriptionPaymentMeta(payment);
+        const [targetPlanRows] = await pool.execute('SELECT * FROM plans WHERE id = ?', [paidPlanId]);
+        const targetPlanName = (targetPlanRows as any[])[0]?.name || payment.plan_name || (paidPlanId === 1 ? 'Essencial' : 'Premium');
+
         await pool.execute(
           `UPDATE payments SET status = 'confirmed', paid_at = NOW(), confirmed_by = 'infinitepay' WHERE id = ?`,
           [paymentId]
@@ -3602,21 +3766,21 @@ app.post('/api/webhook/infinitepay', async (req, res) => {
         await pool.execute(
           `UPDATE establishments
            SET status = 'active',
-               plan_id = 2,
-               paid_until = COALESCE(DATE_ADD(paid_until, INTERVAL 1 MONTH), DATE_ADD(CURDATE(), INTERVAL 1 MONTH)),
+               plan_id = ?,
+               paid_until = DATE_ADD(GREATEST(COALESCE(paid_until, CURDATE()), CURDATE()), INTERVAL ? MONTH),
                last_payment_at = NOW()
            WHERE id = ?`,
-          [payment.establishment_id]
+          [paidPlanId, paidMonths, payment.establishment_id]
         );
 
         await sendWhatsAppMessage(
           payment.owner_whatsapp,
-          `✅ *Pagamento InfinitePay Confirmado!*\n\n🍽️ *${payment.establishment_name}*\n💰 Valor: R$ ${parseFloat(payment.amount).toFixed(2)}\n📋 Plano Premium ativado automaticamente!\n\n🔗 ${getPublicBaseUrl(req)}/e/${payment.slug}`,
+          `✅ *Pagamento InfinitePay Confirmado!*\n\n🍽️ *${payment.establishment_name}*\n💰 Valor: R$ ${parseFloat(payment.amount).toFixed(2)}\n📋 Plano *${targetPlanName}* ativado por ${paidMonths} mês(es)!\n\n🔗 ${getPublicBaseUrl(req)}/e/${payment.slug}`,
           { useSuperAdmin: true }
         );
         await notifySuperAdmin(
           'payment',
-          `✅ *Pagamento InfinitePay Aprovado*\n\n🏪 ${payment.establishment_name}\n💰 R$ ${parseFloat(payment.amount).toFixed(2)}\n🔖 ${orderNsu}`
+          `✅ *Pagamento InfinitePay Aprovado*\n\n🏪 ${payment.establishment_name}\n📋 Plano: ${targetPlanName} (${paidMonths} mês/meses)\n💰 R$ ${parseFloat(payment.amount).toFixed(2)}\n🔖 ${orderNsu}`
         );
       }
     } else if (orderNsu.startsWith('ORDER-')) {
@@ -3683,11 +3847,29 @@ app.get('/api/e/subscription/status', async (req: any, res) => {
       LIMIT 1
     `, [req.establishment.id]);
 
+    // Buscar planos disponíveis para assinatura/upgrade/downgrade
+    const [allPlanRows] = await pool.execute('SELECT * FROM plans');
+    const availablePlans = (allPlanRows as any[])
+      .map((p) => {
+        const isPremium = Number(p.id) !== 1 && (Number(p.enable_tables) === 1 || Number(p.max_products) > 10 || parseFloat(p.price) >= 35);
+        return {
+          id: p.id,
+          name: p.name,
+          price: parseFloat(p.price) || 0,
+          max_products: Number(p.max_products) || 10,
+          enable_tables: Number(p.enable_tables ?? (isPremium ? 1 : 0)) === 1,
+          enable_reservations: Number(p.enable_reservations) === 1,
+          enable_automation: Number(p.enable_automation ?? 1) === 1,
+        };
+      })
+      .sort((a, b) => a.price - b.price);
+
     const paymentMode = ps.contractor_payment_mode || 'both';
     const pixConfigured = Boolean(ps.platform_pix_key || process.env.DEFAULT_PIX_KEY);
     const infinitepayConfigured = ps.infinitepay_enabled === '1' && Boolean(ps.infinitepay_handle);
     
     const features = await getEstablishmentPlanFeatures(est);
+    const subDates = computeSubscriptionDates(est);
 
     res.json({
       plan: {
@@ -3702,9 +3884,15 @@ app.get('/api/e/subscription/status', async (req: any, res) => {
           tables: features.enableTables
         }
       },
-      status: est.status,
+      available_plans: availablePlans,
+      status: subDates.isAccessExpired ? 'expired' : est.status,
       paid_until: est.paid_until,
       trial_ends_at: est.trial_ends_at,
+      trial_days: TRIAL_DAYS,
+      is_trial: subDates.isTrial,
+      trial_days_left: subDates.trialDaysLeft,
+      is_trial_expired: subDates.isTrialExpired,
+      is_access_expired: subDates.isAccessExpired,
       last_payment_at: est.last_payment_at,
       pending_payment: (pendingPayments as any[])[0] || null,
       payment_options: {
@@ -3720,7 +3908,7 @@ app.get('/api/e/subscription/status', async (req: any, res) => {
   }
 });
 
-// Endpoint público para cadastro com pagamento
+// Endpoint público para cadastro com 7 dias grátis em qualquer plano
 app.post('/api/public/register-with-payment', async (req, res) => {
   const { name, slug, owner_whatsapp, password, plan_id = 1 } = req.body;
   
@@ -3739,10 +3927,10 @@ app.post('/api/public/register-with-payment', async (req, res) => {
       return res.status(400).json({ error: 'Plano não encontrado' });
     }
     
-    // Criar estabelecimento
-    const status = plan_id === 1 ? 'active' : 'pending_payment'; // Gratuito ativo, Premium aguarda pagamento
+    // Ambos os planos começam com 7 dias grátis ativos
+    const status = 'trial';
     const [result] = await pool.execute(
-      'INSERT INTO establishments (name, slug, owner_whatsapp, password, plan_id, status, created_at) VALUES (?, ?, ?, ?, ?, ?, NOW())',
+      'INSERT INTO establishments (name, slug, owner_whatsapp, password, plan_id, status, trial_ends_at, created_at) VALUES (?, ?, ?, ?, ?, ?, DATE_ADD(CURDATE(), INTERVAL 7 DAY), NOW())',
       [name, slug, owner_whatsapp, password, plan_id, status]
     );
     
@@ -3785,33 +3973,9 @@ app.post('/api/public/register-with-payment', async (req, res) => {
       );
     }
     
-    // Se for Premium, gerar PIX
-    let paymentInfo = null;
-    const ps = await getPlatformSettings();
-    if (plan_id !== 1 && parseFloat(plan.price) > 0) {
-      const amount = parseFloat(plan.price);
-      const pixKey = ps.platform_pix_key || process.env.DEFAULT_PIX_KEY || '11999999999';
-      const txid = `NEW${establishmentId}${Date.now()}`.substring(0, 25);
-      const pixCode = generatePixCode(pixKey, amount, ps.platform_pix_name || `Mensalidade ${plan.name}`, txid);
-      
-      // Criar registro de pagamento (order_id NULL para assinatura)
-      const [paymentResult] = await pool.execute(`
-        INSERT INTO payments (order_id, establishment_id, amount, pix_code, pix_qrcode, status, created_at)
-        VALUES (NULL, ?, ?, ?, ?, 'pending', NOW())
-      `, [establishmentId, amount, pixCode, pixCode]);
-      
-      paymentInfo = {
-        payment_id: (paymentResult as any).insertId,
-        pix_code: pixCode,
-        pix_qrcode: pixCode,
-        amount: amount,
-        plan_name: plan.name
-      };
-    }
-
     await notifySuperAdmin(
       'signup',
-      `🆕 *Novo Cadastro (Plano ${plan.name})*\n\n🏪 *Loja:* ${name}\n🔗 *Slug:* /e/${slug}\n📱 *WhatsApp:* ${owner_whatsapp}\n📌 *Status:* ${status}`
+      `🆕 *Novo Cadastro (7 dias grátis - ${plan.name})*\n\n🏪 *Loja:* ${name}\n🔗 *Slug:* /e/${slug}\n📱 *WhatsApp:* ${owner_whatsapp}\n📌 *Status:* ${status}`
     );
     
     res.json({
@@ -3819,10 +3983,9 @@ app.post('/api/public/register-with-payment', async (req, res) => {
       establishment_id: establishmentId,
       slug: slug,
       status: status,
-      payment: paymentInfo,
-      message: status === 'pending_payment' 
-        ? 'Cadastro realizado! Pague a mensalidade para ativar seu cardápio.' 
-        : 'Cadastro realizado com sucesso!'
+      trial_days: TRIAL_DAYS,
+      payment: null,
+      message: `Cadastro realizado com sucesso! Você tem ${TRIAL_DAYS} dias grátis no plano ${plan.name}.`
     });
   } catch (error) {
     console.error('Erro ao registrar:', error);
@@ -3904,6 +4067,11 @@ app.post('/api/superadmin/payments/:id/confirm', async (req: any, res) => {
       return res.status(400).json({ error: 'Pagamento já foi confirmado' });
     }
     
+    // Identificar plano e duração pagos a partir dos metadados do pagamento
+    const { planId: paidPlanId, months: paidMonths } = parseSubscriptionPaymentMeta(payment);
+    const [targetPlanRows] = await pool.execute('SELECT * FROM plans WHERE id = ?', [paidPlanId]);
+    const targetPlanName = (targetPlanRows as any[])[0]?.name || payment.plan_name || (paidPlanId === 1 ? 'Essencial' : 'Premium');
+
     // Atualizar status do pagamento
     await pool.execute(`
       UPDATE payments 
@@ -3911,25 +4079,27 @@ app.post('/api/superadmin/payments/:id/confirm', async (req: any, res) => {
       WHERE id = ?
     `, [adminId, paymentId]);
     
-    // Ativar/estender estabelecimento
+    // Ativar/estender estabelecimento no plano pago
     await pool.execute(`
       UPDATE establishments 
       SET status = 'active', 
-          plan_id = 2,
-          paid_until = COALESCE(DATE_ADD(paid_until, INTERVAL 1 MONTH), DATE_ADD(CURDATE(), INTERVAL 1 MONTH)),
+          plan_id = ?,
+          paid_until = DATE_ADD(GREATEST(COALESCE(paid_until, CURDATE()), CURDATE()), INTERVAL ? MONTH),
           last_payment_at = NOW()
       WHERE id = ?
-    `, [payment.establishment_id]);
+    `, [paidPlanId, paidMonths, payment.establishment_id]);
     
+    const validUntilPreview = new Date(Date.now() + paidMonths * 30 * 24 * 60 * 60 * 1000).toLocaleDateString('pt-BR');
+
     // Enviar WhatsApp para o cliente via instância do SuperAdmin
-    const message = `✅ *Pagamento Confirmado!*\n\n🍽️ *Mais Que Cardápio*\n\nOlá! Seu pagamento de *R$ ${parseFloat(payment.amount).toFixed(2)}* foi confirmado com sucesso!\n\n📋 *Plano:* ${payment.plan_name || 'Premium'}\n📅 *Válido até:* ${new Date(Date.now() + 30 * 24 * 60 * 60 * 1000).toLocaleDateString('pt-BR')}\n\nSeu cardápio está ativo! 🎉\n\n🔗 Acesse: ${getPublicBaseUrl(req)}/e/${payment.slug}`;
+    const message = `✅ *Pagamento Confirmado!*\n\n🍽️ *MaisQueCardapio*\n\nOlá! Seu pagamento de *R$ ${parseFloat(payment.amount).toFixed(2)}* foi confirmado com sucesso!\n\n📋 *Plano:* ${targetPlanName} (${paidMonths} mês/meses)\n📅 *Válido até:* ${validUntilPreview}\n\nSeu cardápio está ativo! 🎉\n\n🔗 Acesse: ${getPublicBaseUrl(req)}/e/${payment.slug}`;
     
     await sendWhatsAppMessage(payment.owner_whatsapp, message, { useSuperAdmin: true });
-    await notifySuperAdmin('payment', `✅ *Pagamento Confirmado*\n\n💳 ID: #${paymentId}\n🏪 ${payment.establishment_name}\n💰 R$ ${parseFloat(payment.amount).toFixed(2)}\n📱 ${payment.owner_whatsapp}`);
+    await notifySuperAdmin('payment', `✅ *Pagamento Confirmado*\n\n💳 ID: #${paymentId}\n🏪 ${payment.establishment_name}\n📋 Plano: ${targetPlanName} (${paidMonths} mês/meses)\n💰 R$ ${parseFloat(payment.amount).toFixed(2)}\n📱 ${payment.owner_whatsapp}`);
     
     res.json({ 
       success: true, 
-      message: 'Pagamento confirmado e cliente notificado via WhatsApp!' 
+      message: `Pagamento confirmado (${targetPlanName} - ${paidMonths} mês/meses) e cliente notificado via WhatsApp!` 
     });
   } catch (error) {
     console.error('Erro ao confirmar pagamento:', error);

@@ -36,7 +36,7 @@ interface PublicPlan {
 }
 
 const DEFAULT_PUBLIC_PLANS: PublicPlan[] = [
-  { id: 1, name: 'Gratuito', price: 0, max_products: 10, enable_reservations: 0, enable_automation: 1, enable_tables: 0 },
+  { id: 1, name: 'Essencial', price: 19.9, max_products: 10, enable_reservations: 0, enable_automation: 1, enable_tables: 0 },
   { id: 2, name: 'Premium', price: 49.9, max_products: 100, enable_reservations: 1, enable_automation: 1, enable_tables: 1 }
 ];
 
@@ -90,11 +90,15 @@ const ADMIN_FLOW_STEPS = [
 const FAQ_ITEMS = [
   {
     q: 'O MaisQueCardapio cobra alguma porcentagem ou comissão sobre as vendas?',
-    a: 'Nunca. Toda venda feita pelo seu cardápio digital, delivery, balcão ou mesa é 100% sua. No Plano Gratuito você não paga mensalidade e no Plano Premium paga apenas o valor fixo mensal, independente de vender R$ 5 mil ou R$ 100 mil.'
+    a: 'Nunca. Toda venda feita pelo seu cardápio digital, delivery, balcão ou mesa é 100% sua. Após os 7 dias grátis, você paga apenas a mensalidade fixa do plano escolhido (R$ 19,90 no Essencial ou R$ 49,90 no Premium), independente de vender R$ 5 mil ou R$ 100 mil.'
+  },
+  {
+    q: 'Como funciona o teste grátis de 7 dias? Vale para o Premium também?',
+    a: 'Sim! Tanto o Plano Essencial quanto o Plano Premium incluem 7 dias grátis sem cartão de crédito. Você cria sua loja na hora, testa tudo na prática e, ao final dos 7 dias, escolhe no painel se deseja continuar no Essencial (R$ 19,90/mês) ou no Premium (R$ 49,90/mês).'
   },
   {
     q: 'Como funciona o WhatsApp automático? Precisa pagar ferramenta externa?',
-    a: 'A integração via QR Code (Evolution API) já está inclusa em todos os planos, inclusive no Gratuito. Basta abrir a aba Configurações no seu painel, escanear o QR Code com o WhatsApp da sua loja e o sistema passa a enviar atualizações automáticas de pedido e status.'
+    a: 'A integração via QR Code (Evolution API) já está inclusa em todos os planos. Basta abrir a aba Configurações no seu painel, escanear o QR Code com o WhatsApp da sua loja e o sistema passa a enviar atualizações automáticas de pedido e status.'
   },
   {
     q: 'O dinheiro dos pagamentos via PIX e InfinitePay cai direto na minha conta?',
@@ -105,12 +109,8 @@ const FAQ_ITEMS = [
     a: 'Sim. No Plano Premium você imprime cupons de pedido e fechamento de comanda formatados em largura 80mm diretamente pelo painel da loja em qualquer impressora térmica conectada ao computador ou celular.'
   },
   {
-    q: 'O Plano Gratuito expira depois de 7 ou 14 dias?',
-    a: 'Não. O Plano Gratuito não tem prazo de expiração nem pede cartão de crédito. Você já opera com até 10 produtos, delivery por bairro, balcão, base de clientes, PIX/InfinitePay e WhatsApp automático. Quando quiser liberar mesas QR Code, comandas, impressão de cupom, reservas e até 100 produtos, faz o upgrade no próprio painel.'
-  },
-  {
     q: 'Quanto tempo leva para colocar meu cardápio no ar e começar a vender?',
-    a: 'Menos de 5 minutos. Assim que preencher o cadastro abaixo, seu endereço exclusivo (/e/sua-loja) e seu painel administrativo são criados na hora. Você cadastra seus produtos, bairros de entrega e já pode colocar o link na bio do Instagram e no WhatsApp.'
+    a: 'Menos de 5 minutos. Assim que preencher o cadastro abaixo, seu endereço exclusivo (/e/sua-loja) e seu painel administrativo são criados na hora com 7 dias grátis ativos. Você cadastra seus produtos, bairros de entrega e já pode colocar o link na bio do Instagram e no WhatsApp.'
   }
 ];
 
@@ -178,8 +178,8 @@ export const LandingPage: React.FC = () => {
       .catch(() => {});
   }, []);
 
-  const freePlan = plans.find((p) => p.id === 1 || p.price === 0) || DEFAULT_PUBLIC_PLANS[0];
-  const premiumPlan = plans.find((p) => p.id === 2 || p.price > 0) || DEFAULT_PUBLIC_PLANS[1];
+  const freePlan = plans.find((p) => p.id === 1) || DEFAULT_PUBLIC_PLANS[0];
+  const premiumPlan = plans.find((p) => p.id === 2) || plans.find((p) => p.id !== freePlan.id) || DEFAULT_PUBLIC_PLANS[1];
 
   const handleSelectPlan = (plan: 'free' | 'premium') => {
     setSelectedPlan(plan);
@@ -220,12 +220,19 @@ export const LandingPage: React.FC = () => {
       return;
     }
 
+    const chosenPlanId = selectedPlan === 'premium' ? premiumPlan.id : freePlan.id;
+
     setLoading(true);
     try {
       const res = await window.fetch('/api/public/register', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ ...formData, slug: cleanSlug, owner_whatsapp: cleanPhone })
+        body: JSON.stringify({
+          ...formData,
+          slug: cleanSlug,
+          owner_whatsapp: cleanPhone,
+          plan_id: chosenPlanId
+        })
       });
       const data = await res.json();
       if (res.ok) {
@@ -293,14 +300,14 @@ export const LandingPage: React.FC = () => {
     {
       num: '01.',
       title: 'Cardápio próprio com Delivery por Bairro',
-      scope: 'Gratuito e Premium',
+      scope: 'Essencial e Premium',
       span: 'md:col-span-7',
       desc: 'Seu cliente acessa /e/sua-loja direto pelo WhatsApp ou Instagram, escolhe itens com foto, informa endereço e o sistema calcula a taxa do bairro automaticamente — sem cobrar um centavo de comissão.'
     },
     {
       num: '02.',
       title: 'PIX da Loja e InfinitePay direto na conta',
-      scope: 'Gratuito e Premium',
+      scope: 'Essencial e Premium',
       span: 'md:col-span-5',
       desc: 'Receba via PIX copia e cola, na entrega/balcão ou checkout InfinitePay com confirmação automática. O valor vai direto para sua conta bancária.'
     },
@@ -314,7 +321,7 @@ export const LandingPage: React.FC = () => {
     {
       num: '04.',
       title: 'Base de Clientes e Histórico de Pedidos',
-      scope: 'Gratuito e Premium',
+      scope: 'Essencial e Premium',
       span: 'md:col-span-7',
       desc: 'Cada pedido alimenta automaticamente sua lista própria de clientes com nome, WhatsApp, endereço, recorrência e valor gasto para você fidelizar sem depender de aplicativos terceiros.'
     },
@@ -335,6 +342,11 @@ export const LandingPage: React.FC = () => {
   ];
 
   const comparisonRows = [
+    {
+      feature: 'Período de teste grátis sem cartão',
+      free: '7 dias grátis',
+      premium: '7 dias grátis'
+    },
     {
       feature: 'Comissão sobre pedidos',
       free: '0% (Zero)',
@@ -451,11 +463,11 @@ export const LandingPage: React.FC = () => {
             </button>
             <button
               type="button"
-              onClick={() => handleSelectPlan('free')}
+              onClick={() => handleSelectPlan('premium')}
               className="bg-orange-500 text-zinc-950 px-2.5 sm:px-5 py-2 sm:py-2.5 rounded-xl text-xs sm:text-sm font-bold hover:bg-orange-400 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
             >
-              <span className="sm:hidden">Criar Grátis</span>
-              <span className="hidden sm:inline">Criar Cardápio Grátis</span>
+              <span className="sm:hidden">7 Dias Grátis</span>
+              <span className="hidden sm:inline">Testar 7 Dias Grátis</span>
             </button>
           </div>
         </div>
@@ -490,10 +502,10 @@ export const LandingPage: React.FC = () => {
               <div className="flex flex-col sm:flex-row items-stretch sm:items-center gap-3 pt-1">
                 <button
                   type="button"
-                  onClick={() => handleSelectPlan('free')}
+                  onClick={() => handleSelectPlan('premium')}
                   className="bg-orange-500 text-zinc-950 px-6 py-4 rounded-xl font-bold text-sm sm:text-base hover:bg-orange-400 transition-colors flex items-center justify-center gap-2 cursor-pointer"
                 >
-                  Criar meu cardápio grátis
+                  Testar 7 dias grátis agora
                   <ArrowRight className="w-4 h-4 shrink-0" />
                 </button>
                 <Link
@@ -511,8 +523,8 @@ export const LandingPage: React.FC = () => {
                   <p className="text-xs text-zinc-400 mt-0.5">Comissão por pedido</p>
                 </div>
                 <div className="border-l border-zinc-800 pl-3 sm:pl-5">
-                  <p className="font-display font-bold text-lg sm:text-2xl text-white tabular-nums">R$ 0</p>
-                  <p className="text-xs text-zinc-400 mt-0.5">Para começar hoje</p>
+                  <p className="font-display font-bold text-lg sm:text-2xl text-white tabular-nums">7 dias</p>
+                  <p className="text-xs text-zinc-400 mt-0.5">Grátis sem cartão</p>
                 </div>
                 <div className="border-l border-zinc-800 pl-3 sm:pl-5">
                   <p className="font-display font-bold text-lg sm:text-2xl text-white tabular-nums">1 min</p>
@@ -1095,35 +1107,42 @@ export const LandingPage: React.FC = () => {
           <div className="max-w-7xl mx-auto px-4 sm:px-6">
             <div className="max-w-2xl mb-10 sm:mb-14">
               <p className="text-sm font-semibold text-orange-400 mb-2">
-                Planos transparentes · Sem fidelidade
+                7 dias grátis em qualquer plano · Sem cartão · Sem fidelidade
               </p>
               <h2 className="font-display font-bold text-3xl sm:text-4xl lg:text-5xl tracking-tight text-white [text-wrap:balance]">
-                Comece grátis hoje. Evolua para o Premium quando quiser.
+                Teste grátis por 7 dias. Escolha seu plano só depois.
               </h2>
               <p className="text-zinc-400 text-base mt-3 leading-relaxed">
-                O Plano Gratuito não expira e já inclui delivery por bairro, retirada no balcão, base de clientes e WhatsApp automático. O Premium libera mesas QR Code, comandas abertas, cupom 80mm, reservas e até {premiumPlan.max_products} produtos.
+                Os dois planos começam com <strong className="text-zinc-200">7 dias grátis liberados na hora</strong>. Depois do teste, continue no {freePlan.name} (R$ {formatBRLFull(freePlan.price)}/mês) ou no {premiumPlan.name} (R$ {formatBRLFull(premiumPlan.price)}/mês) com 0% de comissão por pedido.
               </p>
             </div>
 
             <div className="grid grid-cols-1 lg:grid-cols-2 gap-6 mb-10 sm:mb-14">
-              {/* Plano Gratuito */}
+              {/* Plano Essencial */}
               <div className="rounded-3xl border border-zinc-800 bg-[#111114] p-6 sm:p-10 flex flex-col justify-between">
                 <div>
                   <div className="flex items-baseline justify-between gap-4 mb-2">
                     <h3 className="font-display text-2xl font-bold text-white">{freePlan.name}</h3>
-                    <span className="text-xs font-medium text-zinc-400">Para começar a vender direto</span>
+                    <span className="text-xs font-semibold text-emerald-400">7 dias grátis sem cartão</span>
                   </div>
-                  <div className="flex items-baseline gap-1.5 mb-3">
+                  <div className="flex items-baseline gap-1.5 mb-1.5">
                     <span className="font-display text-4xl sm:text-5xl font-extrabold text-white tabular-nums">
-                      R$ {formatBRL(freePlan.price)}
+                      R$ {formatBRLFull(freePlan.price)}
                     </span>
                     <span className="text-sm text-zinc-400">/mês · 0% de comissão</span>
                   </div>
+                  <p className="text-xs font-semibold text-zinc-400 mb-5">
+                    Comece hoje por R$ 0 durante 7 dias · depois R$ {formatBRLFull(freePlan.price)}/mês
+                  </p>
                   <p className="text-sm text-zinc-400 mb-8">
-                    Ideal para validar seu canal próprio de delivery e balcão com WhatsApp automático sem custo fixo.
+                    Ideal para delivery e retirada no balcão com link próprio, taxa por bairro, PIX/InfinitePay e WhatsApp automático.
                   </p>
 
                   <ul className="space-y-3.5 mb-8">
+                    <li className="flex items-start gap-3 text-sm text-zinc-200">
+                      <Check className="w-4 h-4 text-orange-400 shrink-0 mt-0.5" />
+                      <span><strong>7 dias grátis</strong> sem pedir cartão de crédito</span>
+                    </li>
                     <li className="flex items-start gap-3 text-sm text-zinc-200">
                       <Check className="w-4 h-4 text-orange-400 shrink-0 mt-0.5" />
                       <span>Até <strong>{freePlan.max_products} produtos</strong> cadastrados no cardápio</span>
@@ -1139,10 +1158,6 @@ export const LandingPage: React.FC = () => {
                     <li className="flex items-start gap-3 text-sm text-zinc-200">
                       <Check className="w-4 h-4 text-orange-400 shrink-0 mt-0.5" />
                       <span>Pagamentos via PIX da loja, na entrega e InfinitePay + Base de Clientes</span>
-                    </li>
-                    <li className="flex items-start gap-3 text-sm text-zinc-200">
-                      <Check className="w-4 h-4 text-orange-400 shrink-0 mt-0.5" />
-                      <span>Personalização visual (logo, capa, temas e cores)</span>
                     </li>
                     <li className="flex items-start gap-3 text-sm text-zinc-500">
                       <X className="w-4 h-4 text-zinc-600 shrink-0 mt-0.5" />
@@ -1160,7 +1175,7 @@ export const LandingPage: React.FC = () => {
                   onClick={() => handleSelectPlan('free')}
                   className="w-full py-4 rounded-xl border border-zinc-700 bg-zinc-900 text-white font-bold text-sm hover:bg-zinc-800 hover:border-zinc-600 transition-colors cursor-pointer"
                 >
-                  Começar Grátis Agora
+                  Testar {freePlan.name} 7 Dias Grátis
                 </button>
               </div>
 
@@ -1169,14 +1184,17 @@ export const LandingPage: React.FC = () => {
                 <div>
                   <div className="flex items-baseline justify-between gap-4 mb-2">
                     <h3 className="font-display text-2xl font-bold text-white">{premiumPlan.name}</h3>
-                    <span className="text-xs font-semibold text-orange-400">Para operação completa</span>
+                    <span className="text-xs font-semibold text-orange-400">7 dias grátis · Mais escolhido</span>
                   </div>
-                  <div className="flex items-baseline gap-1.5 mb-3">
+                  <div className="flex items-baseline gap-1.5 mb-1.5">
                     <span className="font-display text-4xl sm:text-5xl font-extrabold text-white tabular-nums">
-                      R$ {formatBRL(premiumPlan.price)}
+                      R$ {formatBRLFull(premiumPlan.price)}
                     </span>
                     <span className="text-sm text-zinc-400">/mês · 0% de comissão</span>
                   </div>
+                  <p className="text-xs font-semibold text-orange-400/90 mb-5">
+                    Teste todos os recursos grátis por 7 dias · depois R$ {formatBRLFull(premiumPlan.price)}/mês
+                  </p>
                   <p className="text-sm text-zinc-400 mb-8">
                     Delivery, balcão e salão completos com catálogo expandido, QR Code por mesa, comandas e impressão térmica.
                   </p>
@@ -1184,11 +1202,15 @@ export const LandingPage: React.FC = () => {
                   <ul className="space-y-3.5 mb-8">
                     <li className="flex items-start gap-3 text-sm text-zinc-100">
                       <Check className="w-4 h-4 text-orange-400 shrink-0 mt-0.5" />
+                      <span><strong>7 dias grátis completos</strong> com todos os recursos liberados</span>
+                    </li>
+                    <li className="flex items-start gap-3 text-sm text-zinc-100">
+                      <Check className="w-4 h-4 text-orange-400 shrink-0 mt-0.5" />
                       <span>Até <strong>{premiumPlan.max_products} produtos</strong> cadastrados no cardápio</span>
                     </li>
                     <li className="flex items-start gap-3 text-sm text-zinc-100">
                       <Check className="w-4 h-4 text-orange-400 shrink-0 mt-0.5" />
-                      <span>Tudo do Plano Gratuito (delivery, balcão, WhatsApp automático, PIX, InfinitePay e Clientes)</span>
+                      <span>Tudo do Plano {freePlan.name} (delivery, balcão, WhatsApp automático, PIX, InfinitePay e Clientes)</span>
                     </li>
                     <li className="flex items-start gap-3 text-sm text-zinc-100">
                       <Check className="w-4 h-4 text-orange-400 shrink-0 mt-0.5" />
@@ -1204,7 +1226,7 @@ export const LandingPage: React.FC = () => {
                     </li>
                     <li className="flex items-start gap-3 text-sm text-zinc-100">
                       <Check className="w-4 h-4 text-orange-400 shrink-0 mt-0.5" />
-                      <span>Ativação imediata por PIX ou InfinitePay (1, 3 ou 12 meses), sem fidelidade</span>
+                      <span>Pagamento flexível após o teste via PIX ou InfinitePay (1, 3 ou 12 meses), sem fidelidade</span>
                     </li>
                   </ul>
                 </div>
@@ -1214,7 +1236,7 @@ export const LandingPage: React.FC = () => {
                   onClick={() => handleSelectPlan('premium')}
                   className="w-full py-4 rounded-xl bg-orange-500 text-zinc-950 font-bold text-sm hover:bg-orange-400 transition-colors cursor-pointer"
                 >
-                  Criar Loja e Ativar Premium
+                  Testar {premiumPlan.name} 7 Dias Grátis
                 </button>
               </div>
             </div>
@@ -1328,7 +1350,7 @@ export const LandingPage: React.FC = () => {
                 <ul className="space-y-3.5 pt-2">
                   <li className="flex items-start gap-3 text-sm text-zinc-300">
                     <Check className="w-4 h-4 text-orange-400 shrink-0 mt-0.5" />
-                    <span>Sem cartão de crédito e sem bloqueio surpresa no Plano Gratuito</span>
+                    <span>7 dias grátis sem cartão de crédito no {freePlan.name} ou no {premiumPlan.name}</span>
                   </li>
                   <li className="flex items-start gap-3 text-sm text-zinc-300">
                     <Check className="w-4 h-4 text-orange-400 shrink-0 mt-0.5" />
@@ -1336,7 +1358,7 @@ export const LandingPage: React.FC = () => {
                   </li>
                   <li className="flex items-start gap-3 text-sm text-zinc-300">
                     <Check className="w-4 h-4 text-orange-400 shrink-0 mt-0.5" />
-                    <span>Upgrade ou renovação do Premium por PIX ou InfinitePay direto no painel</span>
+                    <span>Após os 7 dias, assine ou troque de plano por PIX ou InfinitePay direto no painel</span>
                   </li>
                 </ul>
               </div>
@@ -1345,7 +1367,7 @@ export const LandingPage: React.FC = () => {
                 <form onSubmit={handleSubmit} className="space-y-5">
                   <div>
                     <label className="block text-xs font-semibold text-zinc-300 mb-2">
-                      Escolha seu plano inicial
+                      Escolha qual plano testar grátis por 7 dias
                     </label>
                     <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
                       <button
@@ -1358,9 +1380,9 @@ export const LandingPage: React.FC = () => {
                             : 'bg-zinc-950 border-zinc-800 text-zinc-400 hover:border-zinc-700'
                         )}
                       >
-                        <p className="text-xs font-semibold text-orange-400">{freePlan.name}</p>
+                        <p className="text-xs font-semibold text-orange-400">{freePlan.name} · 7 dias grátis</p>
                         <p className="text-sm font-bold mt-0.5 tabular-nums">
-                          R$ {formatBRL(freePlan.price)}/mês · {freePlan.max_products} itens
+                          Depois R$ {formatBRLFull(freePlan.price)}/mês · {freePlan.max_products} itens
                         </p>
                       </button>
                       <button
@@ -1374,17 +1396,17 @@ export const LandingPage: React.FC = () => {
                         )}
                       >
                         <p className={cn('text-xs font-semibold', selectedPlan === 'premium' ? 'text-zinc-900' : 'text-orange-400')}>
-                          {premiumPlan.name}
+                          {premiumPlan.name} · 7 dias grátis
                         </p>
                         <p className="text-sm font-bold mt-0.5 tabular-nums">
-                          R$ {formatBRL(premiumPlan.price)}/mês · {premiumPlan.max_products} itens
+                          Depois R$ {formatBRLFull(premiumPlan.price)}/mês · {premiumPlan.max_products} itens
                         </p>
                       </button>
                     </div>
                     <p className="text-xs text-zinc-500 mt-2">
                       {selectedPlan === 'premium'
-                        ? 'Após criar a conta, você vai direto para a aba Assinatura para ativar via PIX ou InfinitePay.'
-                        : 'Sua loja já nasce ativa no Plano Gratuito imediatamente, sem cobrança.'}
+                        ? `Sua loja nasce ativa por 7 dias grátis no ${premiumPlan.name} com mesas QR, comandas, cupom 80mm e reservas. Sem cobrança agora.`
+                        : `Sua loja nasce ativa por 7 dias grátis no ${freePlan.name}. Depois do teste você escolhe entre ${freePlan.name} ou ${premiumPlan.name}.`}
                     </p>
                   </div>
 
@@ -1466,8 +1488,8 @@ export const LandingPage: React.FC = () => {
                     {loading
                       ? 'Criando sua loja...'
                       : selectedPlan === 'premium'
-                        ? 'Criar Conta e Ativar Premium'
-                        : 'Criar Meu Cardápio Gratuito'}
+                        ? `Começar 7 Dias Grátis no ${premiumPlan.name}`
+                        : `Começar 7 Dias Grátis no ${freePlan.name}`}
                   </button>
                 </form>
               </div>
@@ -1604,7 +1626,10 @@ export const LandingPage: React.FC = () => {
                 <h2 className="font-display text-2xl sm:text-3xl font-bold mb-2 tracking-tight text-white">
                   Sua loja está <span className="text-orange-400">no ar</span>
                 </h2>
-                <p className="text-sm text-zinc-400">Salve seus dados de acesso ao painel administrativo:</p>
+                <p className="text-sm text-zinc-400">
+                  Seus <strong className="text-orange-400">7 dias grátis</strong> no plano{' '}
+                  <strong className="text-white">{registrationSuccess.plan === 'premium' ? premiumPlan.name : freePlan.name}</strong> já estão ativos! Salve seus dados de acesso:
+                </p>
               </div>
 
               <div className="bg-zinc-950 rounded-2xl p-5 mb-6 border border-zinc-800">
@@ -1642,14 +1667,10 @@ export const LandingPage: React.FC = () => {
                   {copiedCreds ? 'Dados Copiados!' : 'Copiar Dados'}
                 </button>
                 <Link
-                  to={
-                    registrationSuccess.plan === 'premium'
-                      ? `/e/${registrationSuccess.slug}/admin/assinatura`
-                      : `/e/${registrationSuccess.slug}/admin`
-                  }
+                  to={`/e/${registrationSuccess.slug}/admin`}
                   className="flex-1 bg-orange-500 text-zinc-950 py-3.5 rounded-xl font-bold text-sm text-center hover:bg-orange-400 transition-colors"
                 >
-                  {registrationSuccess.plan === 'premium' ? 'Pagar e Ativar Premium' : 'Acessar Painel Agora'}
+                  Acessar Painel (7 Dias Grátis)
                 </Link>
               </div>
             </motion.div>

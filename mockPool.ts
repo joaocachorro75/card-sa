@@ -40,7 +40,7 @@ const nextIds: Record<keyof Store, number> = {
 
 const store: Store = {
   plans: [
-    { id: 1, name: "Gratuito", price: 0, max_products: 10, enable_ai: 0, enable_reservations: 0, enable_automation: 1, enable_tables: 0 },
+    { id: 1, name: "Essencial", price: 19.90, max_products: 10, enable_ai: 0, enable_reservations: 0, enable_automation: 1, enable_tables: 0 },
     { id: 2, name: "Premium", price: 49.90, max_products: 100, enable_ai: 1, enable_reservations: 1, enable_automation: 1, enable_tables: 1 },
   ],
   establishments: [
@@ -224,13 +224,13 @@ export function createMockPool() {
           const p = store.plans.find((pl) => pl.id === est.plan_id) || {};
           return [[{
             ...est,
-            plan_name: p.name || "Gratuito",
-            plan_price: p.price || 0,
+            plan_name: p.name || "Essencial",
+            plan_price: p.price ?? 19.90,
             max_products: p.max_products ?? 10,
             enable_ai: p.enable_ai ?? 0,
             enable_reservations: p.enable_reservations ?? 0,
             enable_automation: p.enable_automation ?? 1,
-            enable_tables: p.enable_tables ?? (Number(p.price) > 0 || p.id !== 1 ? 1 : 0),
+            enable_tables: p.enable_tables ?? (Number(p.id) !== 1 ? 1 : 0),
           }], []];
         }
         if (upper.includes("LEFT JOIN PLANS P")) {
@@ -263,10 +263,14 @@ export function createMockPool() {
 
     if (upper.startsWith("INSERT INTO ESTABLISHMENTS")) {
       const id = nextIds.establishments++;
-      const [name, slug, owner_whatsapp, password, plan_id = 1, status = "active"] = params;
+      const [name, slug, owner_whatsapp, password, plan_id = 1, status = "trial"] = params;
       if (store.establishments.some((e) => e.slug === slug)) {
         throw new Error("Duplicate slug");
       }
+      const hasTrialInterval = upper.includes("TRIAL_ENDS_AT");
+      const trialEndsAt = hasTrialInterval
+        ? new Date(Date.now() + 7 * 86400000).toISOString().split("T")[0]
+        : null;
       const row = {
         id,
         name,
@@ -276,7 +280,7 @@ export function createMockPool() {
         plan_id: Number(plan_id) || 1,
         status,
         paid_until: null,
-        trial_ends_at: null,
+        trial_ends_at: trialEndsAt,
         last_payment_at: null,
         created_at: new Date().toISOString(),
       };
@@ -288,9 +292,19 @@ export function createMockPool() {
       const id = params[params.length - 1];
       const est = store.establishments.find((e) => String(e.id) === String(id));
       if (est) {
-        if (upper.includes("SET PLAN_ID = ?, STATUS = ?")) {
+        if (upper.includes("SET STATUS = 'ACTIVE'") && upper.includes("PLAN_ID = ?") && upper.includes("PAID_UNTIL")) {
+          const newPlanId = Number(params[0]) || est.plan_id || 2;
+          const months = Number(params[1]) || 1;
+          const baseDate = est.paid_until && new Date(est.paid_until) > new Date() ? new Date(est.paid_until) : new Date();
+          est.status = "active";
+          est.plan_id = newPlanId;
+          est.last_payment_at = new Date().toISOString();
+          est.paid_until = new Date(baseDate.getTime() + months * 30 * 86400000).toISOString().split("T")[0];
+        } else if (upper.includes("SET PLAN_ID = ?, STATUS = ?")) {
           est.plan_id = Number(params[0]);
           est.status = params[1];
+        } else if (upper.includes("SET STATUS = 'EXPIRED'")) {
+          est.status = "expired";
         } else if (upper.includes("SET PLAN_ID = 2, STATUS = ?")) {
           est.plan_id = 2;
           est.status = params[0];
@@ -302,10 +316,10 @@ export function createMockPool() {
           est.last_payment_at = new Date().toISOString();
           est.paid_until = new Date(Date.now() + 30 * 86400000).toISOString().split("T")[0];
         } else if (upper.includes("PAID_UNTIL")) {
-          est.plan_id = 2;
+          est.plan_id = Number(params[0]) || 2;
           est.status = "active";
           est.last_payment_at = new Date().toISOString();
-          const months = Number(params[0]) || 1;
+          const months = Number(params[1] ?? params[0]) || 1;
           est.paid_until = new Date(Date.now() + months * 30 * 86400000).toISOString().split("T")[0];
         }
       }
@@ -1017,6 +1031,7 @@ export function createMockPool() {
             });
           }
         } else if (upper.includes("VALUES (NULL")) {
+          const hasNotes = upper.includes("NOTES");
           store.payments.push({
             id,
             order_id: null,
@@ -1025,6 +1040,7 @@ export function createMockPool() {
             payment_method: "pix",
             pix_code: params[2],
             pix_qrcode: params[3],
+            notes: hasNotes ? (params[4] || null) : null,
             status: "pending",
             paid_at: null,
             created_at: new Date().toISOString(),
