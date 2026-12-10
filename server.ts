@@ -1849,6 +1849,19 @@ app.get("/api/e/orders/:id", async (req: any, res) => {
   res.json({ ...(rows as any)[0], history });
 });
 
+const INFINITEPAY_CHECKOUT_LINKS_URL = 'https://api.checkout.infinitepay.io/links';
+const INFINITEPAY_PAYMENT_CHECK_URL = 'https://api.checkout.infinitepay.io/payment_check';
+
+function isValidHttpsUrl(value: unknown): value is string {
+  if (typeof value !== 'string') return false;
+  try {
+    const parsed = new URL(value);
+    return parsed.protocol === 'https:';
+  } catch {
+    return false;
+  }
+}
+
 // Helper para gerar Checkout Link InfinitePay de um pedido da loja
 async function createOrderInfinitePayCheckout(
   establishment: { id: number; slug: string; name?: string },
@@ -1885,7 +1898,7 @@ async function createOrderInfinitePayCheckout(
     headers['X-Api-Key'] = es.infinitepay_api_key;
   }
 
-  const ipRes = await fetch('https://api.infinitepay.io/invoices/public/checkout/links', {
+  const ipRes = await fetch(INFINITEPAY_CHECKOUT_LINKS_URL, {
     method: 'POST',
     headers,
     signal: AbortSignal.timeout(10000),
@@ -1907,7 +1920,7 @@ async function createOrderInfinitePayCheckout(
   const ipData: any = await ipRes.json().catch(() => ({}));
   const checkoutUrl = ipData?.url || ipData?.checkout_url || ipData?.link;
 
-  if (!ipRes.ok || !checkoutUrl) {
+  if (!ipRes.ok || !isValidHttpsUrl(checkoutUrl)) {
     throw new Error(ipData?.message || ipData?.error || 'Falha ao gerar link InfinitePay. Verifique a InfiniteTag/API Key da loja.');
   }
 
@@ -3682,7 +3695,7 @@ app.post('/api/e/subscription/infinitepay-checkout', async (req: any, res) => {
       headers['X-Api-Key'] = ps.infinitepay_api_key;
     }
 
-    const ipRes = await fetch('https://api.infinitepay.io/invoices/public/checkout/links', {
+    const ipRes = await fetch(INFINITEPAY_CHECKOUT_LINKS_URL, {
       method: 'POST',
       headers,
       signal: AbortSignal.timeout(10000),
@@ -3704,7 +3717,7 @@ app.post('/api/e/subscription/infinitepay-checkout', async (req: any, res) => {
     const ipData: any = await ipRes.json().catch(() => ({}));
     const checkoutUrl = ipData?.url || ipData?.checkout_url || ipData?.link;
 
-    if (!ipRes.ok || !checkoutUrl) {
+    if (!ipRes.ok || !isValidHttpsUrl(checkoutUrl)) {
       return res.status(502).json({
         error: ipData?.message || ipData?.error || 'Falha ao gerar link de checkout na InfinitePay. Verifique a InfiniteTag/API Key.',
       });
